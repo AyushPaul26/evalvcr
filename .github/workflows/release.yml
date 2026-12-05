@@ -1,0 +1,66 @@
+name: Release (OIDC Trusted Publishing)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-npm:
+    name: Publish npm packages with Provenance
+    runs-on: ubuntu-latest
+    environment: npm-release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: pnpm
+
+      - name: Install, build, typecheck, and test
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run ci
+
+      - name: Publish evalvcr, @evalvcr/scorers, and @evalvcr/storage-neon
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          pnpm --filter evalvcr publish --access public --provenance --no-git-checks
+          pnpm --filter @evalvcr/scorers publish --access public --provenance --no-git-checks
+          pnpm --filter @evalvcr/storage-neon publish --access public --provenance --no-git-checks
+
+  publish-pypi:
+    name: Publish Python companion via PyPI Trusted Publishing
+    runs-on: ubuntu-latest
+    environment: pypi-release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build python/evalvcr
+
+      - name: Publish to PyPI (OIDC Trusted Publisher)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/evalvcr/dist/

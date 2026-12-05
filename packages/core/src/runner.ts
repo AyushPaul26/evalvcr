@@ -1,0 +1,915 @@
+// packages/core/src/runner.ts
+// language: TypeScript | runtime: Node >= 20 (ESM) | eval suite registry, runner, traces & watch mode
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  CassetteDriftError,
+  CassetteMissError,
+  sanitizeCassetteName,
+  VCREngine,
+} from "./cassette.js";
+import { scrubText } from "./scrub.js";
+import { createLocalStorage } from "./storage/index.js";
+import type {
+  CassetteInteractionUsageV1,
+  EvalCaseData,
+  EvalContext,
+  EvalOptions,
+  FailOnLevel,
+  RegisteredEvalSuite,
+  ReportCaseV1,
+  ReportStatus,
+  ReportSuiteV1,
+  ReportTrialV1,
+  ReportV1,
+  ScorerResultV1,
+  SecurityFindingV1,
+  TraceSpanV1,
+  VCRController,
+  VCRInteractionInput,
+  VCRMode,
+} from "./types.js";
+
+export class EvalVCRInputError extends Error {
+  readonly exitCode = 2 as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "EvalVCRInputError";
+  }
+}
+
+interface ActiveTraceContext {
+  spans: TraceSpanV1[];
+  startMs: number;
+}
+
+const REGISTRY_KEY = Symbol.for("evalvcr.registryState");
+
+interface RegistryState {
+  suites: RegisteredEvalSuite[];
+  currentLoadingFile?: string;
+  watchRunSeq: number;
+  traceStorage: AsyncLocalStorage<ActiveTraceContext>;
+}
+
+const g = globalThis as Record<symbol, RegistryState | undefined>;
+if (!g[REGISTRY_KEY]) {
+  g[REGISTRY_KEY] = {
+    suites: [],
+    watchRunSeq: 0,
+    traceStorage: new AsyncLocalStorage<ActiveTraceContext>(),
+  };
+}
+const registryState = g[REGISTRY_KEY]!;
+const traceStorage = registryState.traceStorage;
+
+function round4(n: number): number {
+  if (!Number.isFinite(n)) {
+    return 0;
+  }
+  return Math.round(n * 10000) / 10000;
+}
+
+export function clearRegisteredSuites(): void {
+  registryState.suites.length = 0;
+}
+
+export function getRegisteredSuites(): RegisteredEvalSuite[] {
+  return [...registryState.suites];
+}
+
+export function reportTrace(
+  span: Omit<TraceSpanV1, "spanId"> & { spanId?: string }
+): void {
+  const ctx = traceStorage.getStore();
+  if (!ctx) {
+    return;
+  }
+  ctx.spans.push({
+    ...span,
+    spanId: span.spanId ?? randomUUID(),
+  });
+}
+
+function registerSuite<TInput, TOutput, TExpected>(
+  name: string,
+  options: EvalOptions<TInput, TOutput, TExpected>
+): RegisteredEvalSuite {
+  const suite: RegisteredEvalSuite = {
+    id: sanitizeCassetteName(`${name}-${registryState.suites.length + 1}`),
+    name,
+    ...(registryState.currentLoadingFile !== undefined
+      ? { file: registryState.currentLoadingFile }
+      : {}),
+    options: options as EvalOptions<unknown, unknown, unknown>,
+  };
+  registryState.suites.push(suite);
+  return suite;
+}
+
+type UnwrapEachInput<TRow> = TRow extends { input: infer TIn } ? TIn : TRow;
+type UnwrapEachExpected<TRow, TDefault> = TRow extends {
+  expected?: infer TExp;
+}
+  ? Exclude<TExp, undefined>
+  : TDefault;
+
+function normalizeEachRows<TRow>(
+  rows: readonly TRow[]
+): Array<EvalCaseData<unknown, unknown>> {
+  return rows.map((row, idx) => {
+    if (
+      typeof row === "object" &&
+      row !== null &&
+      "input" in row
+    ) {
+      const rec = row as EvalCaseData<unknown, unknown>;
+      return {
+        ...rec,
+        ...(rec.name !== undefined ? { name: rec.name } : { name: `case-${idx + 1}` }),
+      };
+    }
+    return {
+      name: `case-${idx + 1}`,
+      input: row,
+    };
+  });
+}
+
+export interface DefineEvalFn {
+  <TInput = unknown, TOutput = unknown, TExpected = unknown>(
+    name: string,
+    options: EvalOptions<TInput, TOutput, TExpected>
+  ): RegisteredEvalSuite;
+  only: <TInput = unknown, TOutput = unknown, TExpected = unknown>(
+    name: string,
+    options: EvalOptions<TInput, TOutput, TExpected>
+  ) => RegisteredEvalSuite;
+  skip: <TInput = unknown, TOutput = unknown, TExpected = unknown>(
+    name: string,
+    options: EvalOptions<TInput, TOutput, TExpected>
+  ) => RegisteredEvalSuite;
+  each: <TRow = unknown>(
+    rows: readonly TRow[]
+  ) => <
+    TOutput = unknown,
+    TExpected = UnwrapEachExpected<TRow, unknown>,
+  >(
+    name: string,
+    options: Omit<
+      EvalOptions<UnwrapEachInput<TRow>, TOutput, TExpected>,
+      "data"
+    > & {
+      data?: EvalOptions<UnwrapEachInput<TRow>, TOutput, TExpected>["data"];
+    }
+  ) => RegisteredEvalSuite;
+}
+
+const defineEvalImpl = (<TInput = unknown, TOutput = unknown, TExpected = unknown>(
+  name: string,
+  options: EvalOptions<TInput, TOutput, TExpected>
+): RegisteredEvalSuite => {
+  return registerSuite(name, options);
+}) as DefineEvalFn;
+
+defineEvalImpl.only = <TInput = unknown, TOutput = unknown, TExpected = unknown>(
+  name: string,
+  options: EvalOptions<TInput, TOutput, TExpected>
+): RegisteredEvalSuite => {
+  return registerSuite(name, { ...options, only: true });
+};
+
+defineEvalImpl.skip = <TInput = unknown, TOutput = unknown, TExpected = unknown>(
+  name: string,
+  options: EvalOptions<TInput, TOutput, TExpected>
+): RegisteredEvalSuite => {
+  return registerSuite(name, { ...options, skip: true });
+};
+
+defineEvalImpl.each = <TRow = unknown>(rows: readonly TRow[]) => {
+  return <
+    TOutput = unknown,
+    TExpected = UnwrapEachExpected<TRow, unknown>,
+  >(
+    name: string,
+    options: Omit<
+      EvalOptions<UnwrapEachInput<TRow>, TOutput, TExpected>,
+      "data"
+    > & {
+      data?: EvalOptions<UnwrapEachInput<TRow>, TOutput, TExpected>["data"];
+    }
+  ): RegisteredEvalSuite => {
+    const fallbackData = normalizeEachRows(rows) as Array<
+      EvalCaseData<UnwrapEachInput<TRow>, TExpected>
+    >;
+    return registerSuite(name, {
+      ...options,
+      data: options.data ?? fallbackData,
+    } as EvalOptions<UnwrapEachInput<TRow>, TOutput, TExpected>);
+  };
+};
+
+export const defineEval: DefineEvalFn = defineEvalImpl;
+
+const EVAL_FILE_RE = /\.evals?\.(?:ts|mts|js|mjs)$/i;
+const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".evalvcr"]);
+
+function discoverEvalFilesInDir(dirPath: string): string[] {
+  const results: string[] = [];
+  const entries = readdirSync(dirPath, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
+  for (const entry of entries) {
+    if (IGNORED_DIRS.has(entry.name)) {
+      continue;
+    }
+    const full = join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...discoverEvalFilesInDir(full));
+    } else if (entry.isFile() && EVAL_FILE_RE.test(entry.name)) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+export function resolveEvalFiles(paths: string[]): string[] {
+  const files: string[] = [];
+  for (const rawPath of paths) {
+    const abs = resolve(rawPath);
+    if (!existsSync(abs)) {
+      throw new EvalVCRInputError(`Path not found: ${rawPath}`);
+    }
+    const st = statSync(abs);
+    if (st.isDirectory()) {
+      files.push(...discoverEvalFilesInDir(abs));
+    } else if (st.isFile()) {
+      files.push(abs);
+    } else {
+      throw new EvalVCRInputError(`Unsupported path type: ${rawPath}`);
+    }
+  }
+  return Array.from(new Set(files));
+}
+
+async function importEvalFile(absPath: string, seq: number): Promise<void> {
+  const ext = extname(absPath).toLowerCase();
+  if (![".ts", ".mts", ".js", ".mjs"].includes(ext)) {
+    throw new EvalVCRInputError(
+      `Unsupported eval file extension "${ext}" for "${absPath}". Expected .ts, .mts, .js, or .mjs.`
+    );
+  }
+  const url = `${pathToFileURL(absPath).href}?t=${seq}_${Date.now()}`;
+  registryState.currentLoadingFile = absPath;
+  try {
+    await import(url);
+  } catch (err) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: unknown }).code)
+        : "";
+    if (
+      (ext === ".ts" || ext === ".mts") &&
+      (code === "ERR_UNKNOWN_FILE_EXTENSION" ||
+        (err instanceof Error &&
+          err.message.includes("Unknown file extension")))
+    ) {
+      // Attempt tsx fallback on Node 20 if available
+      try {
+        const tsxName = "tsx/esm/api";
+        const tsxMod = (await import(tsxName)) as {
+          tsImport?: (specifier: string, parentUrl: string) => Promise<unknown>;
+        };
+        if (typeof tsxMod.tsImport === "function") {
+          await tsxMod.tsImport(url, import.meta.url);
+          return;
+        }
+      } catch {
+        // Fall through to clean diagnostic
+      }
+      throw new EvalVCRInputError(
+        `Cannot load TypeScript eval file "${absPath}" on Node ${process.version}. Use Node >= 22.6 (native type stripping), install "tsx", or run compiled .js/.mjs files.`
+      );
+    }
+    throw err;
+  } finally {
+    registryState.currentLoadingFile = undefined;
+  }
+}
+
+function wrapVcrWithUsage(
+  vcr: VCREngine,
+  totals: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    costUsd: number;
+    hasUsage: boolean;
+  }
+): VCRController {
+  return {
+    get name() {
+      return vcr.name;
+    },
+    get mode() {
+      return vcr.mode;
+    },
+    get cassettePath() {
+      return vcr.cassettePath;
+    },
+    async interact(input: VCRInteractionInput) {
+      const interaction = await vcr.interact(input);
+      const u: CassetteInteractionUsageV1 | undefined = interaction.usage;
+      if (u) {
+        totals.hasUsage = true;
+        totals.inputTokens += u.inputTokens ?? 0;
+        totals.outputTokens += u.outputTokens ?? 0;
+        totals.totalTokens +=
+          u.totalTokens ?? (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
+        totals.costUsd += u.costUsd ?? 0;
+      }
+      return interaction;
+    },
+    verifyComplete() {
+      vcr.verifyComplete();
+    },
+    save() {
+      return vcr.save();
+    },
+    close() {
+      return vcr.close();
+    },
+  };
+}
+
+function isFindingBreach(
+  findings: SecurityFindingV1[],
+  failOn: FailOnLevel
+): boolean {
+  if (failOn === "off") {
+    return false;
+  }
+  if (failOn === "error") {
+    return findings.some((f) => f.severity === "error");
+  }
+  return findings.some((f) => f.severity === "error" || f.severity === "warning");
+}
+
+export interface RunEvalsOptions {
+  paths?: string[];
+  suites?: RegisteredEvalSuite[];
+  mode?: VCRMode;
+  threshold?: number;
+  failOn?: FailOnLevel;
+  cassetteDir?: string;
+  storageDir?: string;
+  persist?: boolean;
+  signal?: AbortSignal;
+}
+
+export async function runEvals(
+  options: RunEvalsOptions = {}
+): Promise<ReportV1> {
+  const mode: VCRMode = options.mode ?? "replay";
+  const defaultThreshold = options.threshold ?? 0.7;
+  const failOn: FailOnLevel = options.failOn ?? "error";
+  const cassetteDir = options.cassetteDir ?? ".evalvcr/cassettes";
+
+  let suitesToRun: RegisteredEvalSuite[];
+  if (options.suites) {
+    suitesToRun = [...options.suites];
+  } else if (options.paths && options.paths.length > 0) {
+    const resolvedFiles = resolveEvalFiles(options.paths);
+    if (resolvedFiles.length === 0) {
+      throw new EvalVCRInputError(
+        `No *.eval.{ts,mts,js,mjs} files found in: ${options.paths.join(", ")}`
+      );
+    }
+    clearRegisteredSuites();
+    registryState.watchRunSeq += 1;
+    for (const file of resolvedFiles) {
+      await importEvalFile(file, registryState.watchRunSeq);
+    }
+    suitesToRun = getRegisteredSuites();
+  } else {
+    const alreadyRegistered = getRegisteredSuites();
+    if (alreadyRegistered.length > 0) {
+      suitesToRun = alreadyRegistered;
+    } else {
+      const discovered = resolveEvalFiles(["."]);
+      if (discovered.length === 0) {
+        throw new EvalVCRInputError(
+          "No *.eval.{ts,mts,js,mjs} files found in current directory."
+        );
+      }
+      clearRegisteredSuites();
+      registryState.watchRunSeq += 1;
+      for (const file of discovered) {
+        await importEvalFile(file, registryState.watchRunSeq);
+      }
+      suitesToRun = getRegisteredSuites();
+    }
+  }
+
+  const runStart = performance.now();
+  const nonSkippedSuites = suitesToRun.filter((s) => !s.options.skip);
+  const hasOnlySuite = nonSkippedSuites.some((s) => s.options.only === true);
+  const selectedSuites = hasOnlySuite
+    ? nonSkippedSuites.filter((s) => s.options.only === true)
+    : nonSkippedSuites;
+
+  const reportSuites: ReportSuiteV1[] = [];
+  const allFindings: SecurityFindingV1[] = [];
+  let hasUnhandledException = false;
+  let hasCassetteFailure = false;
+  let totalTokens = 0;
+  let totalCostUsd = 0;
+  let trialsTotal = 0;
+
+  for (const suite of selectedSuites) {
+    const suiteStart = performance.now();
+    const suiteThreshold =
+      options.threshold ?? suite.options.scoreThreshold ?? defaultThreshold;
+    const suiteMode = suite.options.mode ?? mode;
+    const suiteCassetteDir = suite.options.cassetteDir ?? cassetteDir;
+    const trialCount = Math.max(1, Math.floor(suite.options.trialCount ?? 1));
+    const suiteFile = suite.file ?? "inline";
+
+    const rawCases =
+      typeof suite.options.data === "function"
+        ? await suite.options.data()
+        : suite.options.data;
+
+    const nonSkippedCases = rawCases.filter((c) => !c.skip);
+    const hasOnlyCase = nonSkippedCases.some((c) => c.only === true);
+    const selectedCases = hasOnlyCase
+      ? nonSkippedCases.filter((c) => c.only === true)
+      : nonSkippedCases;
+
+    const reportCases: ReportCaseV1[] = [];
+
+    for (let caseIdx = 0; caseIdx < selectedCases.length; caseIdx += 1) {
+      const tc = selectedCases[caseIdx];
+      const caseName = tc.name ?? `case-${caseIdx + 1}`;
+      const caseId = sanitizeCassetteName(`${suite.id}-${caseName}-${caseIdx + 1}`);
+      const caseStart = performance.now();
+      const trials: ReportTrialV1[] = [];
+      let caseCassettePath: string | undefined;
+
+      for (let trialIndex = 0; trialIndex < trialCount; trialIndex += 1) {
+        trialsTotal += 1;
+        const trialStart = performance.now();
+        const cassetteName =
+          tc.cassette ?? suite.options.cassette ?? `${suite.name}--${caseName}`;
+        const vcr = new VCREngine({
+          name: cassetteName,
+          cassetteDir: suiteCassetteDir,
+          mode: suiteMode,
+        });
+        caseCassettePath = vcr.cassettePath;
+
+        const usageTracker = {
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          costUsd: 0,
+          hasUsage: false,
+        };
+        const wrappedVcr = wrapVcrWithUsage(vcr, usageTracker);
+        const spans: TraceSpanV1[] = [];
+        const activeTrace: ActiveTraceContext = {
+          spans,
+          startMs: performance.now(),
+        };
+
+        let output: unknown = undefined;
+        let trialError: string | undefined;
+        let isCassetteErr = false;
+        const scorerResults: ScorerResultV1[] = [];
+
+        try {
+          output = await traceStorage.run(activeTrace, async () => {
+            const evalCtx: EvalContext = {
+              vcr: wrappedVcr,
+              reportTrace: (span) => {
+                spans.push({
+                  ...span,
+                  spanId: span.spanId ?? randomUUID(),
+                });
+              },
+              trialIndex,
+              ...(options.signal ? { signal: options.signal } : {}),
+            };
+            const result = await suite.options.task(tc.input, evalCtx);
+            await vcr.saveIfDirty();
+            vcr.verifyComplete();
+            return result;
+          });
+        } catch (err) {
+          await vcr.saveIfDirty().catch(() => undefined);
+          if (
+            err instanceof CassetteMissError ||
+            err instanceof CassetteDriftError
+          ) {
+            isCassetteErr = true;
+            hasCassetteFailure = true;
+          } else {
+            hasUnhandledException = true;
+          }
+          trialError = err instanceof Error ? err.message : String(err);
+        }
+
+        const trialDurationMs = round4(
+          Math.max(0, performance.now() - trialStart)
+        );
+        if (usageTracker.hasUsage) {
+          totalTokens += usageTracker.totalTokens;
+          totalCostUsd += usageTracker.costUsd;
+        }
+
+        let trialScore = 0;
+        if (trialError === undefined) {
+          const scorers = suite.options.scorers ?? [];
+          if (scorers.length === 0) {
+            trialScore = 1.0;
+          } else {
+            try {
+              for (const scorer of scorers) {
+                const res = await scorer.score({
+                  input: tc.input,
+                  output,
+                  ...(tc.expected !== undefined ? { expected: tc.expected } : {}),
+                  traces: spans,
+                  ...(usageTracker.hasUsage
+                    ? {
+                        usage: {
+                          inputTokens: usageTracker.inputTokens,
+                          outputTokens: usageTracker.outputTokens,
+                          totalTokens: usageTracker.totalTokens,
+                          costUsd: usageTracker.costUsd,
+                        },
+                      }
+                    : {}),
+                  durationMs: trialDurationMs,
+                  ...(tc.metadata ? { metadata: tc.metadata } : {}),
+                  file: suiteFile,
+                  suite: suite.name,
+                  caseName,
+                });
+                const enrichedFindings = res.findings?.map((f) => ({
+                  ...f,
+                  file: f.file ?? suiteFile,
+                  suite: f.suite ?? suite.name,
+                  caseName: f.caseName ?? caseName,
+                  ...(f.evidence !== undefined
+                    ? { evidence: scrubText(f.evidence) }
+                    : {}),
+                }));
+                const normalizedRes: ScorerResultV1 = {
+                  ...res,
+                  ...(enrichedFindings !== undefined
+                    ? { findings: enrichedFindings }
+                    : {}),
+                };
+                scorerResults.push(normalizedRes);
+                if (enrichedFindings) {
+                  allFindings.push(...enrichedFindings);
+                }
+              }
+              const sum = scorerResults.reduce((acc, s) => acc + s.score, 0);
+              trialScore = round4(sum / scorerResults.length);
+            } catch (err) {
+              hasUnhandledException = true;
+              trialError = err instanceof Error ? err.message : String(err);
+              trialScore = 0;
+            }
+          }
+        } else if (isCassetteErr) {
+          trialScore = 0;
+        }
+
+        const trialPassed =
+          trialError === undefined && trialScore >= suiteThreshold;
+
+        trials.push({
+          trialIndex,
+          score: trialScore,
+          passed: trialPassed,
+          durationMs: trialDurationMs,
+          output,
+          ...(trialError !== undefined ? { error: trialError } : {}),
+          scores: scorerResults,
+          traces: spans,
+          ...(usageTracker.hasUsage
+            ? {
+                usage: {
+                  inputTokens: usageTracker.inputTokens,
+                  outputTokens: usageTracker.outputTokens,
+                  totalTokens: usageTracker.totalTokens,
+                  costUsd: round4(usageTracker.costUsd),
+                },
+              }
+            : {}),
+        });
+      }
+
+      const caseDurationMs = round4(Math.max(0, performance.now() - caseStart));
+      const caseAverageScore =
+        trials.length > 0
+          ? round4(
+              trials.reduce((acc, t) => acc + t.score, 0) / trials.length
+            )
+          : 1.0;
+      const casePassed =
+        trials.every((t) => t.passed) && caseAverageScore >= suiteThreshold;
+      const lastTrial = trials[trials.length - 1];
+
+      let columns: Array<{ label: string; value: unknown }> | undefined;
+      if (suite.options.columns && lastTrial) {
+        try {
+          columns = suite.options.columns({
+            input: tc.input,
+            output: lastTrial.output,
+            ...(tc.expected !== undefined ? { expected: tc.expected } : {}),
+            scores: lastTrial.scores,
+          });
+        } catch {
+          columns = undefined;
+        }
+      }
+
+      reportCases.push({
+        id: caseId,
+        name: caseName,
+        input: tc.input,
+        ...(tc.expected !== undefined ? { expected: tc.expected } : {}),
+        ...(lastTrial !== undefined ? { output: lastTrial.output } : {}),
+        averageScore: caseAverageScore,
+        passed: casePassed,
+        durationMs: caseDurationMs,
+        ...(caseCassettePath !== undefined
+          ? { cassettePath: caseCassettePath }
+          : {}),
+        ...(columns !== undefined ? { columns } : {}),
+        trials,
+      });
+    }
+
+    const suiteDurationMs = round4(Math.max(0, performance.now() - suiteStart));
+    const suiteAverageScore =
+      reportCases.length > 0
+        ? round4(
+            reportCases.reduce((acc, c) => acc + c.averageScore, 0) /
+              reportCases.length
+          )
+        : 1.0;
+    const suitePassed =
+      reportCases.every((c) => c.passed) && suiteAverageScore >= suiteThreshold;
+
+    reportSuites.push({
+      id: suite.id,
+      name: suite.name,
+      file: suiteFile,
+      threshold: suiteThreshold,
+      averageScore: suiteAverageScore,
+      passed: suitePassed,
+      durationMs: suiteDurationMs,
+      cases: reportCases,
+    });
+  }
+
+  const durationMs = round4(Math.max(0, performance.now() - runStart));
+  const suitesTotal = reportSuites.length;
+  const suitesPassed = reportSuites.filter((s) => s.passed).length;
+  const casesTotal = reportSuites.reduce((acc, s) => acc + s.cases.length, 0);
+  const casesPassed = reportSuites.reduce(
+    (acc, s) => acc + s.cases.filter((c) => c.passed).length,
+    0
+  );
+  const casesFailed = casesTotal - casesPassed;
+
+  const averageScore =
+    casesTotal > 0
+      ? round4(
+          reportSuites.reduce(
+            (acc, s) => acc + s.cases.reduce((a, c) => a + c.averageScore, 0),
+            0
+          ) / casesTotal
+        )
+      : 1.0;
+  const passRate = casesTotal > 0 ? round4(casesPassed / casesTotal) : 1.0;
+
+  const findingsBySeverity = {
+    error: allFindings.filter((f) => f.severity === "error").length,
+    warning: allFindings.filter((f) => f.severity === "warning").length,
+    info: allFindings.filter((f) => f.severity === "info").length,
+  };
+
+  const findingBreached = isFindingBreach(allFindings, failOn);
+
+  let status: ReportStatus;
+  let exitCode: 0 | 1 | 2;
+  if (hasUnhandledException) {
+    status = "error";
+    exitCode = 1;
+  } else if (
+    hasCassetteFailure ||
+    casesFailed > 0 ||
+    suitesPassed < suitesTotal ||
+    findingBreached
+  ) {
+    status = "failed";
+    exitCode = 1;
+  } else {
+    status = "passed";
+    exitCode = 0;
+  }
+
+  const report: ReportV1 = {
+    schemaVersion: "evalvcr.report.v1",
+    runId: randomUUID(),
+    createdAt: new Date().toISOString(),
+    durationMs,
+    mode,
+    runtime: {
+      language: "typescript",
+      version: process.version,
+    },
+    threshold: defaultThreshold,
+    status,
+    exitCode,
+    summary: {
+      suitesTotal,
+      suitesPassed,
+      casesTotal,
+      casesPassed,
+      casesFailed,
+      trialsTotal,
+      averageScore,
+      passRate,
+      totalDurationMs: durationMs,
+      totalTokens,
+      totalCostUsd: round4(totalCostUsd),
+      findingsCount: allFindings.length,
+      findingsBySeverity,
+    },
+    suites: reportSuites,
+    findings: allFindings,
+  };
+
+  if (options.persist) {
+    const storage = await createLocalStorage(options.storageDir ?? ".evalvcr");
+    try {
+      await storage.saveRun(report);
+    } finally {
+      await storage.close();
+    }
+  }
+
+  return report;
+}
+
+export interface WatchHandle {
+  close: () => void;
+  done: Promise<void>;
+}
+
+export function startEvalWatch(
+  options: RunEvalsOptions & {
+    debounceMs?: number;
+    onReport: (report: ReportV1) => void | Promise<void>;
+    onError?: (err: unknown) => void;
+  }
+): WatchHandle {
+  const targetPaths = options.paths && options.paths.length > 0 ? options.paths : ["."];
+  const watchTargets = Array.from(
+    new Set(
+      targetPaths.map((p) => {
+        const abs = resolve(p);
+        if (!existsSync(abs)) {
+          throw new EvalVCRInputError(`Path not found: ${p}`);
+        }
+        return statSync(abs).isDirectory() ? abs : dirname(abs);
+      })
+    )
+  );
+
+  const debounceMs = options.debounceMs ?? 150;
+  const watchers: FSWatcher[] = [];
+  let timer: NodeJS.Timeout | null = null;
+  let running = false;
+  let pending = false;
+  let closed = false;
+  let resolveDone!: () => void;
+  const done = new Promise<void>((r) => {
+    resolveDone = r;
+  });
+
+  const triggerRun = async (): Promise<void> => {
+    if (closed) {
+      return;
+    }
+    if (running) {
+      pending = true;
+      return;
+    }
+    running = true;
+    try {
+      const report = await runEvals(options);
+      await options.onReport(report);
+    } catch (err) {
+      options.onError?.(err);
+    } finally {
+      running = false;
+      if (pending && !closed) {
+        pending = false;
+        void triggerRun();
+      }
+    }
+  };
+
+  const scheduleRun = (): void => {
+    if (closed) {
+      return;
+    }
+    if (timer) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      void triggerRun();
+    }, debounceMs);
+  };
+
+  const close = (): void => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    for (const w of watchers) {
+      try {
+        w.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    process.off("SIGINT", onSig);
+    process.off("SIGTERM", onSig);
+    options.signal?.removeEventListener("abort", close);
+    resolveDone();
+  };
+
+  const onSig = (): void => {
+    close();
+  };
+
+  for (const dir of watchTargets) {
+    try {
+      const w = watch(dir, { recursive: true }, (_event, filename) => {
+        if (!filename) {
+          scheduleRun();
+          return;
+        }
+        const normalized = String(filename).replace(/\\/g, "/");
+        if (
+          normalized.includes(".evalvcr/") ||
+          normalized.includes("node_modules/") ||
+          normalized.includes("dist/") ||
+          normalized.includes(".git/")
+        ) {
+          return;
+        }
+        scheduleRun();
+      });
+      watchers.push(w);
+    } catch {
+      // Fallback non-recursive watch if platform rejects recursive option
+      const w = watch(dir, () => scheduleRun());
+      watchers.push(w);
+    }
+  }
+
+  process.on("SIGINT", onSig);
+  process.on("SIGTERM", onSig);
+  if (options.signal) {
+    if (options.signal.aborted) {
+      close();
+    } else {
+      options.signal.addEventListener("abort", close, { once: true });
+    }
+  }
+
+  // Initial run
+  void triggerRun();
+
+  return { close, done };
+}

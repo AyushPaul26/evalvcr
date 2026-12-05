@@ -1,0 +1,171 @@
+# python/evalvcr/tests/test_cassette.py
+# language: Python >= 3.10 | unittest suite for canonical JSON, fingerprint, and VCR modes
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from evalvcr.cassette import (  # noqa: E402
+    CassetteDriftError,
+    CassetteMissError,
+    CassetteVCR,
+    canonical_json,
+    compute_fingerprint,
+    sanitize_cassette_name,
+    validate_cassette_v1,
+)
+
+
+class TestCassette(unittest.TestCase):
+    def test_canonical_json_jcs_edge_cases(self) -> None:
+        # bool before int, -0.0 -> 0, 1.0 -> 1, non-finite -> null, UTF-16 code unit key order
+        val = {
+            "\uffff": True,
+            "\U00010437": False,
+            "b": -0.0,
+            "a": 1.0,
+            "c": float("nan"),
+            "d": 0,
+        }
+        out = canonical_json(val)
+        self.assertEqual(
+            out,
+            '{"a":1,"b":0,"c":null,"d":0,"\U00010437":false,"\uffff":true}',
+        )
+
+    def test_fingerprint_excludes_mcp_id_and_preserves_falsy(self) -> None:
+        req1 = {
+            "method": "",
+            "target": "stdio://mcp",
+            "body": 0,
+            "mcp": {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"flag": False, "items": []},
+                "transport": "stdio",
+            },
+        }
+        req2 = {
+            "method": "",
+            "target": "stdio://mcp",
+            "body": 0,
+            "mcp": {
+                "jsonrpc": "2.0",
+                "id": 999,
+                "method": "tools/call",
+                "params": {"flag": False, "items": []},
+                "transport": "stdio",
+            },
+        }
+        self.assertEqual(
+            compute_fingerprint("mcp.stdio", "mcp", req1),
+            compute_fingerprint("mcp.stdio", "mcp", req2),
+        )
+
+        # body=False vs body=None must differ!
+        req_false = {"target": "https://x", "body": False}
+        req_none = {"target": "https://x", "body": None}
+        self.assertNotEqual(
+            compute_fingerprint("http.fetch", "http", req_false),
+            compute_fingerprint("http.fetch", "http", req_none),
+        )
+
+    def test_record_replay_auto_strict_and_verify_complete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cassette_dir = Path(tmp) / "cassettes"
+
+            # Record 2 interactions
+            calls = 0
+            with CassetteVCR("My Test!", cassette_dir=cassette_dir, mode="record") as vcr:
+                self.assertEqual(
+                    vcr.cassette_path.name,
+                    f"{sanitize_cassette_name('My Test!')}.evalvcr.json",
+                )
+
+                def _exec1() -> dict:
+                    nonlocal calls
+                    calls += 1
+                    return {"response": {"status": 200, "body": "one"}}
+
+                def _exec2() -> dict:
+                    nonlocal calls
+                    calls += 1
+                    return {"response": {"status": 200, "body": "two"}}
+
+                vcr.interact("http.fetch", "http", {"method": "GET", "target": "https://a"}, _exec1)
+                vcr.interact("http.fetch", "http", {"method": "GET", "target": "https://b"}, _exec2)
+
+            self.assertEqual(calls, 2)
+            raw = json.loads((cassette_dir / "my-test.evalvcr.json").read_text(encoding="utf-8"))
+            self.assertTrue(validate_cassette_v1(raw).valid)
+            self.assertEqual(raw["runtime"]["language"], "python")
+
+            # Replay FIFO (order swapped allowed in replay mode)
+            with CassetteVCR("My Test!", cassette_dir=cassette_dir, mode="replay") as vcr:
+                r2 = vcr.interact(
+                    "http.fetch",
+                    "http",
+                    {"method": "GET", "target": "https://b"},
+                    lambda: self.fail("live execute must not run in replay"),
+                )
+                self.assertEqual(r2["response"]["body"], "two")
+
+                with self.assertRaises(CassetteMissError):
+                    vcr.interact(
+                        "http.fetch",
+                        "http",
+                        {"method": "GET", "target": "https://missing"},
+                        lambda: {},
+                    )
+
+            # Strict mode enforces order and verify_complete()
+            vcr_strict = CassetteVCR("My Test!", cassette_dir=cassette_dir, mode="strict")
+            vcr_strict.interact(
+                "http.fetch",
+                "http",
+                {"method": "GET", "target": "https://a"},
+                lambda: {},
+            )
+            with self.assertRaises(CassetteDriftError):
+                vcr_strict.verify_complete()
+
+            with self.assertRaises(CassetteDriftError):
+                vcr_strict.interact(
+                    "http.fetch",
+                    "http",
+                    {"method": "GET", "target": "https://wrong"},
+                    lambda: {},
+                )
+
+            # Auto mode creates when missing, replays when present
+            auto_calls = 0
+            with CassetteVCR("auto-case", cassette_dir=cassette_dir, mode="auto") as vcr:
+                def _exec_auto() -> dict:
+                    nonlocal auto_calls
+                    auto_calls += 1
+                    return {"response": {"status": 200, "body": "auto"}}
+
+                vcr.interact("http.fetch", "http", {"method": "GET", "target": "https://auto"}, _exec_auto)
+            self.assertEqual(auto_calls, 1)
+
+            with CassetteVCR("auto-case", cassette_dir=cassette_dir, mode="auto") as vcr:
+                replayed = vcr.interact(
+                    "http.fetch",
+                    "http",
+                    {"method": "GET", "target": "https://auto"},
+                    lambda: self.fail("should replay existing cassette in auto mode"),
+                )
+                self.assertEqual(replayed["response"]["body"], "auto")
+
+
+if __name__ == "__main__":
+    unittest.main()

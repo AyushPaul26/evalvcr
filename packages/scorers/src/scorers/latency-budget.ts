@@ -1,0 +1,40 @@
+// packages/scorers/src/scorers/latency-budget.ts
+// language: TypeScript | runtime: Node >= 20 (ESM) | latency budget scorer
+
+import { createScorer } from "evalvcr/scorer";
+import type { Scorer } from "evalvcr/types";
+
+export interface LatencyBudgetOptions {
+  name?: string;
+  maxMs?: number;
+  softFail?: boolean;
+}
+
+export function latencyBudget(
+  maxMsOrOptions: number | (LatencyBudgetOptions & { maxMs: number }),
+  extraOptions: LatencyBudgetOptions = {}
+): Scorer {
+  const opts = typeof maxMsOrOptions === "number"
+    ? { ...extraOptions, maxMs: maxMsOrOptions }
+    : maxMsOrOptions;
+  const maxMs = Math.max(1, opts.maxMs);
+  const name = opts.name ?? "latencyBudget";
+  const softFail = opts.softFail ?? true;
+
+  return createScorer({
+    name,
+    description: `Enforces latency budget <= ${maxMs}ms`,
+    scorer(ctx) {
+      const traceTotal = ctx.traces?.reduce((sum, span) => sum + span.durationMs, 0);
+      const actualMs = ctx.durationMs ?? traceTotal;
+      if (actualMs === undefined || !Number.isFinite(actualMs) || actualMs < 0) {
+        return { score: 0, passed: false, metadata: { maxMs, reason: "durationMs unavailable" } };
+      }
+      if (actualMs <= maxMs) {
+        return { score: 1, passed: true, metadata: { actualMs, maxMs } };
+      }
+      const score = softFail ? Math.max(0, 1 - (actualMs - maxMs) / maxMs) : 0;
+      return { score, passed: false, metadata: { actualMs, maxMs, overByMs: actualMs - maxMs } };
+    },
+  });
+}

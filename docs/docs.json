@@ -1,0 +1,56 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "evalvcr",
+  "colors": {
+    "primary": "#10B981",
+    "light": "#34D399",
+    "dark": "#059669"
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Getting Started",
+            "pages": [
+              "index",
+              "quickstart",
+              "cli"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "vcr-cassettes",
+              "mcp-and-sdks",
+              "scorers"
+            ]
+          },
+          {
+            "group": "Ecosystem & CI",
+            "pages": [
+              "python",
+              "ci-and-action",
+              "migration-evalite"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "GitHub",
+        "href": "https://github.com/evalvcr/evalvcr"
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/evalvcr/evalvcr"
+    }
+  }
+}

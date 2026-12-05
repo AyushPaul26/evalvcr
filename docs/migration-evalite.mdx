@@ -1,0 +1,38 @@
+---
+title: "Migrating from Evalite"
+description: "Drop-in evalvcr/evalite-compat shim and automated CLI codemod."
+---
+
+`evalvcr` provides two paths to migrate existing `evalite` suites to deterministic VCR replay:
+
+## Option 1: Drop-In Compatibility Import
+
+Replace your `evalite` import with `evalvcr/evalite-compat`:
+
+```ts
+// Before
+// import { evalite } from "evalite";
+
+// After
+import { evalite } from "evalvcr/evalite-compat";
+import { exactMatch } from "@evalvcr/scorers";
+
+evalite("my-eval", {
+  data: async () => [{ input: "ping", expected: "pong" }],
+  task: async (input) => (input === "ping" ? "pong" : ""),
+  scorers: [exactMatch()],
+});
+```
+
+`evalvcr/evalite-compat` supports `evalite()`, `evalite.each()`, `evalite.only()`, `evalite.skip()`, `createScorer`, `reportTrace`, `trialCount`, `scoreThreshold`, and `columns`.
+
+## Option 2: Automated CLI Codemod
+
+Preview changes with `--dry-run`, then apply with `--write`:
+
+```bash
+npx evalvcr migrate-evalite ./evals --dry-run
+npx evalvcr migrate-evalite ./evals --write
+```
+
+After migrating, run once in `auto` mode to record scrubbed `.evalvcr.json` cassettes and switch CI to `--mode strict`.

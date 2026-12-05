@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=77.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "evalvcr"
+version = "0.1.0"
+description = "Local-first AI-agent & MCP evaluation and deterministic VCR cassette testing suite"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+  { name = "evalvcr contributors" }
+]
+keywords = ["ai", "eval", "vcr", "mcp", "testing", "agents", "llm", "pytest"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Framework :: Pytest",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.optional-dependencies]
+pytest = ["pytest>=7.0"]
+dev = ["pytest>=7.0"]
+
+[project.urls]
+Homepage = "https://github.com/evalvcr/evalvcr"
+Repository = "https://github.com/evalvcr/evalvcr"
+Issues = "https://github.com/evalvcr/evalvcr/issues"
+
+[project.scripts]
+evalvcr = "evalvcr.cli:main"
+
+[project.entry-points.pytest11]
+evalvcr = "evalvcr.pytest_plugin"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["evalvcr*"]

@@ -1,0 +1,48 @@
+---
+title: "Python & pytest Companion"
+description: "Pure-Python stdlib VCR engine, pytest11 plugin, and cross-language cassette interop."
+---
+
+`python/evalvcr` implements the exact `evalvcr.cassette.v1` and `evalvcr.report.v1` JSON schemas using Python `>= 3.10` standard library only (`pytest` is optional).
+
+## Install
+
+```bash
+pip install evalvcr
+```
+
+## Using with `pytest`
+
+`evalvcr` registers a `pytest11` entry point exposing:
+
+- CLI options: `--evalvcr-mode` (default `replay`) and `--evalvcr-cassette-dir` (default `.evalvcr/cassettes`)
+- Marker: `@pytest.mark.evalvcr(mode="auto", cassette="my-case")`
+- Fixture: `evalvcr_cassette` (yields `CassetteVCR`, saves on teardown in `record`/`auto`, and runs `verify_complete()` in `strict` mode)
+
+```python
+import pytest
+from evalvcr import exact_match
+
+@pytest.mark.evalvcr(mode="auto", cassette="weather-lookup")
+def test_weather(evalvcr_cassette):
+    res = evalvcr_cassette.interact(
+        kind="llm.chat",
+        provider="openai",
+        request={"method": "POST", "target": "/v1/chat/completions", "body": {"q": "Hanoi"}},
+        execute=lambda: {"response": {"status": 200, "sdk": {"text": "28C Sunny"}}},
+    )
+    assert exact_match()({"output": res["response"]["sdk"]["text"], "expected": "28C Sunny"})["score"] == 1.0
+```
+
+## Using the Python CLI
+
+```bash
+python -m evalvcr run ./evals --mode replay
+python -m evalvcr inspect .evalvcr/cassettes/weather-lookup.evalvcr.json
+python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --write
+python -m evalvcr export report.json --format sarif --output evalvcr.sarif
+```
+
+## Cross-Language Interoperability
+
+Because Python and TypeScript share UTF-16 code-unit JCS canonical JSON sorting, ASCII scrubbing order, and camelCase JSON fields, cassettes recorded in TypeScript replay strictly in Python and vice versa.

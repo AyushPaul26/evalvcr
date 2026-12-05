@@ -1,0 +1,98 @@
+{
+  "name": "evalvcr",
+  "version": "0.1.0",
+  "description": "Local-first AI-agent & MCP evaluation and deterministic VCR cassette testing suite",
+  "type": "module",
+  "license": "MIT",
+  "author": "evalvcr contributors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/evalvcr/evalvcr.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://github.com/evalvcr/evalvcr#readme",
+  "bugs": {
+    "url": "https://github.com/evalvcr/evalvcr/issues"
+  },
+  "keywords": [
+    "evalvcr",
+    "ai-evals",
+    "mcp",
+    "vcr",
+    "cassette",
+    "evalite",
+    "claude-agent-sdk",
+    "ai-sdk",
+    "testing",
+    "sarif"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "evalvcr": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./evalite-compat": {
+      "types": "./dist/evalite-compat.d.ts",
+      "import": "./dist/evalite-compat.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "import": "./dist/types.js"
+    },
+    "./schemas": {
+      "types": "./dist/schemas.d.ts",
+      "import": "./dist/schemas.js"
+    },
+    "./scrub": {
+      "types": "./dist/scrub.d.ts",
+      "import": "./dist/scrub.js"
+    },
+    "./cassette": {
+      "types": "./dist/cassette.d.ts",
+      "import": "./dist/cassette.js"
+    },
+    "./scorer": {
+      "types": "./dist/scorer-utils.d.ts",
+      "import": "./dist/scorer-utils.js"
+    },
+    "./report": {
+      "types": "./dist/report.d.ts",
+      "import": "./dist/report.js"
+    },
+    "./storage": {
+      "types": "./dist/storage/index.d.ts",
+      "import": "./dist/storage/index.js"
+    },
+    "./interceptors": {
+      "types": "./dist/interceptors/index.d.ts",
+      "import": "./dist/interceptors/index.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

@@ -1,0 +1,41 @@
+name: Good First Issue — New Atomic Scorer
+description: Propose or claim a deterministic 40–80 line scorer under packages/scorers
+title: "[SCORER]: "
+labels: ["good first issue", "enhancement", "scorers"]
+body:
+  - type: input
+    id: scorer-name
+    attributes:
+      label: Scorer name (camelCase)
+      placeholder: e.g. regexMatch, citationGrounding, toolArgTypes
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Correctness & Formatting
+        - Tool & MCP Trace
+        - Latency & Cost Budget
+        - Security & Integrity Guard
+    validations:
+      required: true
+  - type: textarea
+    id: contract
+    attributes:
+      label: Input / Output / Score contract
+      description: Describe what fields of `ScorerInput` are inspected, how `0..1` score is computed, and any `SecurityFindingV1` emitted.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Contributor Checklist
+      options:
+        - label: Single atomic file in `packages/scorers/src/scorers/` (40–80 lines)
+          required: false
+        - label: Zero external runtime dependencies & deterministic behavior
+          required: false
+        - label: Includes unit tests in `packages/scorers/test/`
+          required: false

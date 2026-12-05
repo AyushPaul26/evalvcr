@@ -1,0 +1,55 @@
+---
+title: "MCP & SDK Interceptors"
+description: "Wrap MCP stdio/HTTP servers, Vercel AI SDK, Anthropic/Claude Agent SDK, OpenAI, and fetch()."
+---
+
+Import interceptors from `evalvcr` or `evalvcr/interceptors`:
+
+## MCP Client & Server (`stdio` and Streamable HTTP)
+
+```ts
+import {
+  wrapMCPClient,
+  createMCPServerProxy,
+  createStdioJSONRPCHandler,
+  createStreamableHTTPHandler,
+} from "evalvcr/interceptors";
+```
+
+- `wrapMCPClient(client, vcr, opts?)`: Intercepts JSON-RPC 2.0 `request()` / `callTool()` / `listTools()` calls (`mcp.stdio` or `mcp.http`), stripping volatile `mcp.id` from the fingerprint so auto-incrementing IDs replay reliably.
+- `createMCPServerProxy({ vcr, forward, provider?, target?, transport? })`: Records or replays inbound MCP server handler calls via `handleRequest(req)`.
+- `createStdioJSONRPCHandler` & `createStreamableHTTPHandler`: Line-delimited JSON-RPC over `stdio` and Streamable HTTP transport helpers.
+
+## Vercel AI SDK
+
+```ts
+import { wrapAISDKModel } from "evalvcr/interceptors";
+
+const model = wrapAISDKModel(rawLanguageModel, ctx.vcr);
+// Supports both model.doGenerate(...) and deterministic chunked model.doStream(...)
+```
+
+## Anthropic & Claude Agent SDK
+
+```ts
+import { wrapAnthropic, wrapClaudeAgent } from "evalvcr/interceptors";
+
+const anthropic = wrapAnthropic(client, ctx.vcr); // wraps client.messages.create
+const agent = wrapClaudeAgent(runner, ctx.vcr);   // wraps query() async iterable turns
+```
+
+## OpenAI & Responses API
+
+```ts
+import { wrapOpenAI } from "evalvcr/interceptors";
+
+const openai = wrapOpenAI(client, ctx.vcr); // wraps chat.completions.create & responses.create
+```
+
+## Generic HTTP `fetch()`
+
+```ts
+import { createVCRFetch } from "evalvcr/interceptors";
+
+const vcrFetch = createVCRFetch(ctx.vcr, fetch);
+```

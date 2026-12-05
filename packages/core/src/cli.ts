@@ -1,0 +1,519 @@
+#!/usr/bin/env node
+// packages/core/src/cli.ts
+// language: TypeScript | runtime: Node >= 20 (ESM) | evalvcr CLI entrypoint
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { migrateEvalite } from "./migrate-evalite.js";
+import { formatReport, type ReportFormat } from "./reporters/index.js";
+import { EvalVCRInputError, runEvals, startEvalWatch } from "./runner.js";
+import { validateCassetteV1, validateReportV1 } from "./schemas.js";
+import { scrubCassette } from "./scrub.js";
+import { startServer } from "./server.js";
+import type { CassetteV1, FailOnLevel, ReportV1, VCRMode } from "./types.js";
+
+const VALID_FORMATS = new Set<ReportFormat>([
+  "pretty",
+  "json",
+  "sarif",
+  "markdown",
+]);
+const VALID_MODES = new Set<VCRMode>(["record", "replay", "auto", "strict"]);
+const VALID_FAIL_ON = new Set<FailOnLevel>(["error", "warning", "off"]);
+
+const HELP_TEXT = `evalvcr — Local-first AI-agent & MCP evaluation and deterministic VCR cassette CLI
+
+Usage:
+  evalvcr run [paths...] [options]
+  evalvcr migrate-evalite [dir] [--dry-run | --write] [--native]
+  evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr]
+  evalvcr inspect <file.json> [--format pretty|json] [--json]
+  evalvcr scrub <cassette.json> [--write]
+  evalvcr export <report.json> --format sarif|markdown|json [--json] [--output <file>]
+
+Options:
+  --format <fmt>        Output format: pretty | json | sarif | markdown
+  --json                Alias for --format json
+  --mode <mode>         VCR mode: record | replay | auto | strict (default: replay)
+  --threshold <num>     Score threshold 0..1 (default: 0.7)
+  --fail-on <level>     Finding failure level: error | warning | off (default: error)
+  --cassette-dir <dir>  Cassette directory (default: .evalvcr/cassettes)
+  --storage-dir <dir>   Storage directory (default: .evalvcr)
+  --watch               Watch eval files and re-run on change
+  --output <file>       Write formatted output to file
+  --write               Apply modifications in-place (migrate-evalite, scrub)
+  --dry-run             Preview migration changes without writing (default)
+  -h, --help            Show help
+  -v, --version         Show version
+
+Exit codes:
+  0  Passed / completed successfully
+  1  Evaluation failed (threshold missed, cassette drift/miss, finding breach, or trial error)
+  2  Invalid usage, missing path, malformed input, or unsupported runtime
+`;
+
+interface ParsedArgs {
+  command?: string;
+  positionals: string[];
+  flags: Map<string, string | boolean>;
+}
+
+const ALL_BOOLEAN_FLAGS = new Set([
+  "help",
+  "version",
+  "watch",
+  "write",
+  "dry-run",
+  "native",
+]);
+
+const ALL_VALUE_FLAGS = new Set([
+  "format",
+  "mode",
+  "threshold",
+  "fail-on",
+  "cassette-dir",
+  "storage-dir",
+  "output",
+  "host",
+  "port",
+  "dir",
+]);
+
+const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
+  run: new Set([
+    "help",
+    "version",
+    "format",
+    "mode",
+    "threshold",
+    "fail-on",
+    "cassette-dir",
+    "storage-dir",
+    "watch",
+    "output",
+  ]),
+  "migrate-evalite": new Set([
+    "help",
+    "version",
+    "format",
+    "dry-run",
+    "write",
+    "native",
+  ]),
+  serve: new Set([
+    "help",
+    "version",
+    "host",
+    "port",
+    "dir",
+    "cassette-dir",
+  ]),
+  inspect: new Set(["help", "version", "format"]),
+  scrub: new Set(["help", "version", "write"]),
+  export: new Set(["help", "version", "format", "output"]),
+};
+
+function parseCliArgs(argv: string[]): ParsedArgs {
+  const positionals: string[] = [];
+  const flags = new Map<string, string | boolean>();
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "-h" || arg === "--help") {
+      flags.set("help", true);
+      continue;
+    }
+    if (arg === "-v" || arg === "--version") {
+      flags.set("version", true);
+      continue;
+    }
+    if (arg === "--json") {
+      flags.set("format", "json");
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      const eqIdx = arg.indexOf("=");
+      if (eqIdx > 2) {
+        const key = arg.slice(2, eqIdx);
+        const val = arg.slice(eqIdx + 1);
+        if (ALL_BOOLEAN_FLAGS.has(key)) {
+          throw new EvalVCRInputError(
+            `Option --${key} does not take a value`
+          );
+        }
+        if (!ALL_VALUE_FLAGS.has(key)) {
+          throw new EvalVCRInputError(`Unknown option: --${key}`);
+        }
+        flags.set(key, val);
+        continue;
+      }
+      const key = arg.slice(2);
+      if (ALL_BOOLEAN_FLAGS.has(key)) {
+        flags.set(key, true);
+        continue;
+      }
+      if (!ALL_VALUE_FLAGS.has(key)) {
+        throw new EvalVCRInputError(`Unknown option: --${key}`);
+      }
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-")) {
+        throw new EvalVCRInputError(`Missing value for --${key}`);
+      }
+      flags.set(key, next);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      throw new EvalVCRInputError(`Unknown option: ${arg}`);
+    }
+    positionals.push(arg);
+  }
+
+  const [command, ...rest] = positionals;
+  if (command && Object.prototype.hasOwnProperty.call(COMMAND_ALLOWED_FLAGS, command)) {
+    const allowed = COMMAND_ALLOWED_FLAGS[command];
+    for (const key of flags.keys()) {
+      if (!allowed.has(key)) {
+        throw new EvalVCRInputError(`Unknown option: --${key}`);
+      }
+    }
+  }
+  return { command, positionals: rest, flags };
+}
+
+function getStringFlag(
+  flags: Map<string, string | boolean>,
+  key: string
+): string | undefined {
+  const v = flags.get(key);
+  return typeof v === "string" ? v : undefined;
+}
+
+function writeOutput(text: string, outputPath?: string): void {
+  if (outputPath) {
+    const abs = resolve(outputPath);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, text, "utf8");
+  }
+  process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+}
+
+function readJsonFileStrict(rawPath: string): unknown {
+  const abs = resolve(rawPath);
+  if (!existsSync(abs)) {
+    throw new EvalVCRInputError(`File not found: ${rawPath}`);
+  }
+  const content = readFileSync(abs, "utf8");
+  try {
+    return JSON.parse(content) as unknown;
+  } catch (err) {
+    throw new EvalVCRInputError(
+      `Malformed JSON in "${rawPath}": ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
+function formatCassettePretty(cassette: CassetteV1): string {
+  const lines = [
+    `Cassette: ${cassette.name} (${cassette.schemaVersion})`,
+    `Runtime: ${cassette.runtime.language} ${cassette.runtime.sdkVersion}`,
+    `Scrubbing: enabled=${cassette.scrubbing.enabled}, redacted=${cassette.scrubbing.redactedCount}, rules=[${cassette.scrubbing.rulesApplied.join(", ")}]`,
+    `Interactions (${cassette.interactions.length}):`,
+  ];
+  for (const ix of cassette.interactions) {
+    lines.push(
+      `  #${ix.seq} [${ix.kind}] ${ix.provider} -> ${ix.request.target} (${ix.durationMs}ms) fp=${ix.fingerprint.slice(0, 12)}...`
+    );
+  }
+  return lines.join("\n");
+}
+
+async function handleRun(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): Promise<number> {
+  const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
+  if (!VALID_FORMATS.has(fmtRaw as ReportFormat)) {
+    throw new EvalVCRInputError(
+      `Invalid --format "${fmtRaw}". Expected pretty|json|sarif|markdown.`
+    );
+  }
+  const format = fmtRaw as ReportFormat;
+
+  const modeRaw = getStringFlag(flags, "mode") ?? "replay";
+  if (!VALID_MODES.has(modeRaw as VCRMode)) {
+    throw new EvalVCRInputError(
+      `Invalid --mode "${modeRaw}". Expected record|replay|auto|strict.`
+    );
+  }
+  const mode = modeRaw as VCRMode;
+
+  const failOnRaw = getStringFlag(flags, "fail-on") ?? "error";
+  if (!VALID_FAIL_ON.has(failOnRaw as FailOnLevel)) {
+    throw new EvalVCRInputError(
+      `Invalid --fail-on "${failOnRaw}". Expected error|warning|off.`
+    );
+  }
+  const failOn = failOnRaw as FailOnLevel;
+
+  const thresholdStr = getStringFlag(flags, "threshold");
+  let threshold: number | undefined;
+  if (thresholdStr !== undefined) {
+    threshold = Number(thresholdStr);
+    if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+      throw new EvalVCRInputError(
+        `Invalid --threshold "${thresholdStr}". Expected a number between 0 and 1.`
+      );
+    }
+  }
+
+  const cassetteDir = getStringFlag(flags, "cassette-dir");
+  const storageDir = getStringFlag(flags, "storage-dir");
+  const outputPath = getStringFlag(flags, "output");
+  const isWatch = flags.get("watch") === true;
+
+  if (isWatch) {
+    let lastCode = 0;
+    const handle = startEvalWatch({
+      paths: positionals.length > 0 ? positionals : ["."],
+      mode,
+      ...(threshold !== undefined ? { threshold } : {}),
+      failOn,
+      ...(cassetteDir !== undefined ? { cassetteDir } : {}),
+      ...(storageDir !== undefined ? { storageDir } : {}),
+      persist: true,
+      onReport(report) {
+        lastCode = report.exitCode;
+        writeOutput(formatReport(report, format), outputPath);
+      },
+      onError(err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        process.stderr.write(`evalvcr: ${msg}\n`);
+        lastCode = 2;
+      },
+    });
+    await handle.done;
+    return lastCode;
+  }
+
+  const report = await runEvals({
+    ...(positionals.length > 0 ? { paths: positionals } : {}),
+    mode,
+    ...(threshold !== undefined ? { threshold } : {}),
+    failOn,
+    ...(cassetteDir !== undefined ? { cassetteDir } : {}),
+    ...(storageDir !== undefined ? { storageDir } : {}),
+    persist: true,
+  });
+
+  writeOutput(formatReport(report, format), outputPath);
+  return report.exitCode;
+}
+
+function handleMigrateEvalite(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): number {
+  const dir = positionals[0] ?? ".";
+  const write = flags.get("write") === true && flags.get("dry-run") !== true;
+  const native = flags.get("native") === true;
+  const result = migrateEvalite(dir, { write, native });
+
+  if (getStringFlag(flags, "format") === "json") {
+    writeOutput(JSON.stringify(result, null, 2));
+    return 0;
+  }
+
+  const lines = [
+    `evalvcr migrate-evalite (${write ? "write" : "dry-run"}): scanned ${result.filesScanned} file(s), ${result.filesChanged} file(s) ${write ? "updated" : "to update"}.`,
+  ];
+  for (const f of result.files) {
+    lines.push(`- ${f.file}: ${f.changes.join("; ")}`);
+    if (f.diff) {
+      lines.push(f.diff);
+    }
+  }
+  writeOutput(lines.join("\n"));
+  return 0;
+}
+
+async function handleServe(flags: Map<string, string | boolean>): Promise<number> {
+  const host = getStringFlag(flags, "host") ?? "127.0.0.1";
+  const portStr = getStringFlag(flags, "port") ?? "4310";
+  const port = Number(portStr);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new EvalVCRInputError(
+      `Invalid --port "${portStr}". Expected integer 0..65535.`
+    );
+  }
+  const dir = getStringFlag(flags, "dir") ?? ".evalvcr";
+  const handle = await startServer({
+    host,
+    port,
+    storageDir: dir,
+    cassetteDir: getStringFlag(flags, "cassette-dir") ?? `${dir}/cassettes`,
+  });
+  process.stdout.write(`evalvcr web UI listening at ${handle.url}\n`);
+
+  await new Promise<void>((resolveWait) => {
+    const shutdown = async () => {
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
+      await handle.close();
+      resolveWait();
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  });
+
+  return 0;
+}
+
+function handleInspect(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): number {
+  const target = positionals[0];
+  if (!target) {
+    throw new EvalVCRInputError(
+      "Missing file argument. Usage: evalvcr inspect <file.json>"
+    );
+  }
+  const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
+  if (fmtRaw !== "pretty" && fmtRaw !== "json") {
+    throw new EvalVCRInputError(
+      `Invalid --format "${fmtRaw}" for inspect. Expected pretty|json.`
+    );
+  }
+
+  const parsed = readJsonFileStrict(target);
+  const cassetteCheck = validateCassetteV1(parsed);
+  if (cassetteCheck.valid) {
+    const output =
+      fmtRaw === "json"
+        ? JSON.stringify(cassetteCheck.data, null, 2)
+        : formatCassettePretty(cassetteCheck.data);
+    writeOutput(output);
+    return 0;
+  }
+
+  const reportCheck = validateReportV1(parsed);
+  if (reportCheck.valid) {
+    const output = formatReport(reportCheck.data, fmtRaw);
+    writeOutput(output);
+    return 0;
+  }
+
+  throw new EvalVCRInputError(
+    `File "${target}" is neither a valid evalvcr Cassette v1 nor Report v1 JSON.`
+  );
+}
+
+function handleScrub(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): number {
+  const target = positionals[0];
+  if (!target) {
+    throw new EvalVCRInputError(
+      "Missing cassette file argument. Usage: evalvcr scrub <cassette.json> [--write]"
+    );
+  }
+  const parsed = readJsonFileStrict(target);
+  const validated = validateCassetteV1(parsed);
+  if (!validated.valid) {
+    throw new EvalVCRInputError(
+      `Invalid Cassette v1 file "${target}": ${validated.errors.join("; ")}`
+    );
+  }
+  const scrubbed = scrubCassette(validated.data);
+  const serialized = `${JSON.stringify(scrubbed, null, 2)}\n`;
+  if (flags.get("write") === true) {
+    writeFileSync(resolve(target), serialized, "utf8");
+  }
+  writeOutput(serialized);
+  return 0;
+}
+
+function handleExport(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): number {
+  const target = positionals[0];
+  if (!target) {
+    throw new EvalVCRInputError(
+      "Missing report file argument. Usage: evalvcr export <report.json> --format sarif|markdown|json"
+    );
+  }
+  const fmtRaw = getStringFlag(flags, "format") ?? "sarif";
+  if (fmtRaw !== "sarif" && fmtRaw !== "markdown" && fmtRaw !== "json") {
+    throw new EvalVCRInputError(
+      `Invalid --format "${fmtRaw}" for export. Expected sarif|markdown|json.`
+    );
+  }
+  const parsed = readJsonFileStrict(target);
+  const validated = validateReportV1(parsed);
+  if (!validated.valid) {
+    throw new EvalVCRInputError(
+      `Invalid Report v1 file "${target}": ${validated.errors.join("; ")}`
+    );
+  }
+  const report: ReportV1 = validated.data;
+  const out = formatReport(report, fmtRaw);
+  writeOutput(out, getStringFlag(flags, "output"));
+  return 0;
+}
+
+export async function runCli(argv: string[]): Promise<number> {
+  try {
+    const { command, positionals, flags } = parseCliArgs(argv);
+
+    if (flags.get("version") === true) {
+      process.stdout.write("evalvcr 0.1.0\n");
+      return 0;
+    }
+
+    if (flags.get("help") === true || !command) {
+      process.stdout.write(HELP_TEXT);
+      return 0;
+    }
+
+    switch (command) {
+      case "run":
+        return await handleRun(positionals, flags);
+      case "migrate-evalite":
+        return handleMigrateEvalite(positionals, flags);
+      case "serve":
+        return await handleServe(flags);
+      case "inspect":
+        return handleInspect(positionals, flags);
+      case "scrub":
+        return handleScrub(positionals, flags);
+      case "export":
+        return handleExport(positionals, flags);
+      default:
+        throw new EvalVCRInputError(
+          `Unknown command "${command}". Run "evalvcr --help" for usage.`
+        );
+    }
+  } catch (err) {
+    if (err instanceof EvalVCRInputError) {
+      process.stderr.write(`evalvcr: ${err.message}\n`);
+      return 2;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`evalvcr: ${msg}\n`);
+    return 2;
+  }
+}
+
+const isMainEntry =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isMainEntry) {
+  const code = await runCli(process.argv.slice(2));
+  process.exitCode = code;
+}

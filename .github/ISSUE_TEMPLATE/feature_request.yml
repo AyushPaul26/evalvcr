@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new scorer, SDK interceptor, CLI feature, or playground view
+title: "[FEATURE]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What evaluation or deterministic replay workflow is currently hard or unsupported?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: Describe the API, CLI flags, or schema extension you have in mind.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Scope alignment
+      options:
+        - label: Fits evalvcr's local-first, MIT, zero-telemetry design (no mandatory SaaS/cloud dependency)
+          required: true

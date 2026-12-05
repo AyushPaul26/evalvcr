@@ -1,0 +1,819 @@
+# python/evalvcr/src/evalvcr/cassette.py
+# language: Python >= 3.10 | zero external deps | JCS canonical JSON, SHA-256 fingerprint, VCR engine
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import math
+import platform
+import re
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from evalvcr.scrub import scrub_value, scrub_value_detailed
+
+VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
+    {
+        "llm.chat",
+        "llm.responses",
+        "mcp.stdio",
+        "mcp.http",
+        "http.fetch",
+        "agent.turn",
+    }
+)
+
+VALID_MODES: frozenset[str] = frozenset({"record", "replay", "auto", "strict"})
+
+VALID_REPORT_STATUSES: frozenset[str] = frozenset({"passed", "failed", "error"})
+
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
+_SANITIZE_RE = re.compile(r"[^a-z0-9._-]+", re.ASCII)
+_MISSING = object()
+
+
+class InvalidCassetteError(ValueError):
+    """Raised when a cassette file fails JSON or schema validation."""
+
+
+class CassetteMissError(RuntimeError):
+    def __init__(
+        self,
+        *,
+        cassette_name: str,
+        kind: str,
+        provider: str,
+        target: str,
+        fingerprint: str,
+        message: str | None = None,
+    ) -> None:
+        msg = message or (
+            f'Cassette miss in "{cassette_name}" for {kind} ({provider}) '
+            f'target "{target}" [fingerprint={fingerprint}]'
+        )
+        super().__init__(msg)
+        self.cassette_name = cassette_name
+        self.kind = kind
+        self.provider = provider
+        self.target = target
+        self.fingerprint = fingerprint
+
+
+class CassetteDriftError(RuntimeError):
+    def __init__(
+        self,
+        *,
+        cassette_name: str,
+        seq: int,
+        diffs: list[dict[str, Any]],
+        message: str | None = None,
+    ) -> None:
+        summary = "; ".join(
+            f"{d['path']}: expected={json.dumps(d.get('expected'))} actual={json.dumps(d.get('actual'))}"
+            for d in diffs[:5]
+        )
+        msg = message or (
+            f'Cassette strict drift in "{cassette_name}" at seq={seq}: {summary}'
+        )
+        super().__init__(msg)
+        self.cassette_name = cassette_name
+        self.seq = seq
+        self.diffs = diffs
+
+
+@dataclass
+class ValidationResult:
+    valid: bool
+    errors: list[str]
+    data: dict[str, Any] | None = None
+
+
+def _utc_now_iso() -> str:
+    return (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _normalize_canonical(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if value == 0.0:
+            return 0
+        if value.is_integer():
+            return int(value)
+        return value
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace(
+            "+00:00", "Z"
+        )
+    if isinstance(value, (list, tuple)):
+        return [_normalize_canonical(item) for item in value]
+    if isinstance(value, dict):
+        sorted_keys = sorted(
+            (str(k) for k in value.keys()),
+            key=lambda k: k.encode("utf-16-be"),
+        )
+        raw_by_str: dict[str, Any] = {str(k): v for k, v in value.items()}
+        out: dict[str, Any] = {}
+        for k in sorted_keys:
+            out[k] = _normalize_canonical(raw_by_str[k])
+        return out
+    return None
+
+
+def canonical_json(value: Any) -> str:
+    return json.dumps(
+        _normalize_canonical(value),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def build_fingerprint_envelope(
+    kind: str,
+    provider: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    scrubbed_req = scrub_value(request)
+    method_val = scrubbed_req.get("method")
+    body_val = scrubbed_req.get("body")
+    mcp_val = scrubbed_req.get("mcp")
+    sdk_val = scrubbed_req.get("sdk")
+
+    return {
+        "kind": kind,
+        "provider": provider,
+        "method": method_val if method_val is not None else "",
+        "target": scrubbed_req["target"],
+        "body": body_val if body_val is not None else None,
+        "mcp": (
+            {
+                "jsonrpc": "2.0",
+                "method": mcp_val["method"],
+                "params": mcp_val["params"] if mcp_val.get("params") is not None else None,
+                "transport": mcp_val["transport"],
+            }
+            if mcp_val is not None
+            else None
+        ),
+        "sdk": (
+            {
+                "adapter": sdk_val["adapter"],
+                "model": sdk_val["model"] if sdk_val.get("model") is not None else None,
+                "operation": (
+                    sdk_val["operation"] if sdk_val.get("operation") is not None else None
+                ),
+            }
+            if sdk_val is not None
+            else None
+        ),
+    }
+
+
+def compute_fingerprint(
+    kind: str,
+    provider: str,
+    request: dict[str, Any],
+) -> str:
+    envelope = build_fingerprint_envelope(kind, provider, request)
+    serialized = canonical_json(envelope)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def sanitize_cassette_name(name: str) -> str:
+    cleaned = _SANITIZE_RE.sub("-", name.strip().lower()).strip("-")
+    return cleaned or "default"
+
+
+def diff_values(
+    expected: Any,
+    actual: Any,
+    path: str = "",
+) -> list[dict[str, Any]]:
+    if (
+        expected is not _MISSING
+        and actual is not _MISSING
+        and canonical_json(expected) == canonical_json(actual)
+    ):
+        return []
+
+    if isinstance(expected, list) and isinstance(actual, list):
+        diffs: list[dict[str, Any]] = []
+        max_len = max(len(expected), len(actual))
+        if len(expected) != len(actual):
+            diffs.append(
+                {
+                    "path": f"{path}.length",
+                    "expected": len(expected),
+                    "actual": len(actual),
+                }
+            )
+        for idx in range(max_len):
+            if idx >= len(expected):
+                diffs.append(
+                    {
+                        "path": f"{path}[{idx}]",
+                        "expected": None,
+                        "actual": actual[idx],
+                    }
+                )
+            elif idx >= len(actual):
+                diffs.append(
+                    {
+                        "path": f"{path}[{idx}]",
+                        "expected": expected[idx],
+                        "actual": None,
+                    }
+                )
+            else:
+                diffs.extend(diff_values(expected[idx], actual[idx], f"{path}[{idx}]"))
+        return diffs
+
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        diffs = []
+        keys = sorted(
+            set(expected.keys()) | set(actual.keys()),
+            key=lambda k: str(k).encode("utf-16-be"),
+        )
+        for key in keys:
+            next_path = f"{path}.{key}" if path else str(key)
+            exp_has = key in expected
+            act_has = key in actual
+            if not exp_has:
+                diffs.append({"path": next_path, "expected": None, "actual": actual[key]})
+            elif not act_has:
+                diffs.append({"path": next_path, "expected": expected[key], "actual": None})
+            else:
+                diffs.extend(diff_values(expected[key], actual[key], next_path))
+        return diffs
+
+    return [
+        {
+            "path": path or "<root>",
+            "expected": None if expected is _MISSING else expected,
+            "actual": None if actual is _MISSING else actual,
+        }
+    ]
+
+
+def validate_cassette_v1(data: Any) -> ValidationResult:
+    errors: list[str] = []
+    if not isinstance(data, dict):
+        return ValidationResult(valid=False, errors=["Cassette must be a JSON object"])
+
+    if data.get("schemaVersion") != "evalvcr.cassette.v1":
+        errors.append('schemaVersion must equal "evalvcr.cassette.v1"')
+    if not isinstance(data.get("id"), str) or not data["id"]:
+        errors.append("id must be a non-empty string")
+    if not isinstance(data.get("name"), str) or not data["name"]:
+        errors.append("name must be a non-empty string")
+    if not isinstance(data.get("createdAt"), str):
+        errors.append("createdAt must be an ISO-8601 string")
+    if not isinstance(data.get("updatedAt"), str):
+        errors.append("updatedAt must be an ISO-8601 string")
+
+    runtime = data.get("runtime")
+    if not isinstance(runtime, dict):
+        errors.append("runtime must be an object")
+    else:
+        if runtime.get("language") not in ("typescript", "python"):
+            errors.append('runtime.language must be "typescript" or "python"')
+        if not isinstance(runtime.get("sdkVersion"), str):
+            errors.append("runtime.sdkVersion must be a string")
+
+    scrubbing = data.get("scrubbing")
+    if not isinstance(scrubbing, dict):
+        errors.append("scrubbing must be an object")
+    else:
+        if not isinstance(scrubbing.get("enabled"), bool):
+            errors.append("scrubbing.enabled must be a boolean")
+        redacted_count = scrubbing.get("redactedCount")
+        if isinstance(redacted_count, bool) or not isinstance(redacted_count, (int, float)):
+            errors.append("scrubbing.redactedCount must be a number")
+        if not isinstance(scrubbing.get("rulesApplied"), list):
+            errors.append("scrubbing.rulesApplied must be an array")
+
+    interactions = data.get("interactions")
+    if not isinstance(interactions, list):
+        errors.append("interactions must be an array")
+    else:
+        for idx, item in enumerate(interactions):
+            prefix = f"interactions[{idx}]"
+            if not isinstance(item, dict):
+                errors.append(f"{prefix} must be an object")
+                continue
+            seq = item.get("seq")
+            if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+                errors.append(f"{prefix}.seq must be a non-negative integer")
+            kind = item.get("kind")
+            if not isinstance(kind, str) or kind not in VALID_INTERACTION_KINDS:
+                errors.append(f"{prefix}.kind is invalid")
+            provider = item.get("provider")
+            if not isinstance(provider, str) or not provider:
+                errors.append(f"{prefix}.provider must be a non-empty string")
+            fp = item.get("fingerprint")
+            if not isinstance(fp, str) or not _HEX64_RE.match(fp):
+                errors.append(f"{prefix}.fingerprint must be a 64-char lowercase hex SHA-256")
+            if not isinstance(item.get("timestamp"), str):
+                errors.append(f"{prefix}.timestamp must be a string")
+            dur = item.get("durationMs")
+            if isinstance(dur, bool) or not isinstance(dur, (int, float)) or dur < 0:
+                errors.append(f"{prefix}.durationMs must be a non-negative number")
+            req = item.get("request")
+            if not isinstance(req, dict) or not isinstance(req.get("target"), str):
+                errors.append(f"{prefix}.request.target must be a string")
+            if not isinstance(item.get("response"), dict):
+                errors.append(f"{prefix}.response must be an object")
+
+    if errors:
+        return ValidationResult(valid=False, errors=errors)
+    return ValidationResult(valid=True, errors=[], data=data)
+
+
+def validate_report_v1(data: Any) -> ValidationResult:
+    errors: list[str] = []
+    if not isinstance(data, dict):
+        return ValidationResult(valid=False, errors=["Report must be a JSON object"])
+
+    if data.get("schemaVersion") != "evalvcr.report.v1":
+        errors.append('schemaVersion must equal "evalvcr.report.v1"')
+    if not isinstance(data.get("runId"), str) or not data["runId"]:
+        errors.append("runId must be a non-empty string")
+    if not isinstance(data.get("createdAt"), str):
+        errors.append("createdAt must be an ISO-8601 string")
+    dur = data.get("durationMs")
+    if isinstance(dur, bool) or not isinstance(dur, (int, float)) or dur < 0:
+        errors.append("durationMs must be a non-negative number")
+    if data.get("mode") not in VALID_MODES:
+        errors.append("mode must be one of record|replay|auto|strict")
+
+    runtime = data.get("runtime")
+    if not isinstance(runtime, dict):
+        errors.append("runtime must be an object")
+    else:
+        if runtime.get("language") not in ("typescript", "python"):
+            errors.append('runtime.language must be "typescript" or "python"')
+        if not isinstance(runtime.get("version"), str):
+            errors.append("runtime.version must be a string")
+
+    thresh = data.get("threshold")
+    if isinstance(thresh, bool) or not isinstance(thresh, (int, float)):
+        errors.append("threshold must be a number")
+    if data.get("status") not in VALID_REPORT_STATUSES:
+        errors.append('status must be "passed", "failed", or "error"')
+    if data.get("exitCode") not in (0, 1, 2) or isinstance(data.get("exitCode"), bool):
+        errors.append("exitCode must be 0, 1, or 2")
+
+    summary = data.get("summary")
+    if not isinstance(summary, dict):
+        errors.append("summary must be an object")
+    else:
+        required_nums = (
+            "suitesTotal",
+            "suitesPassed",
+            "casesTotal",
+            "casesPassed",
+            "casesFailed",
+            "trialsTotal",
+            "averageScore",
+            "passRate",
+            "totalDurationMs",
+            "totalTokens",
+            "totalCostUsd",
+            "findingsCount",
+        )
+        for key in required_nums:
+            val = summary.get(key)
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                errors.append(f"summary.{key} must be a number")
+        if not isinstance(summary.get("findingsBySeverity"), dict):
+            errors.append("summary.findingsBySeverity must be an object")
+
+    if not isinstance(data.get("suites"), list):
+        errors.append("suites must be an array")
+    if not isinstance(data.get("findings"), list):
+        errors.append("findings must be an array")
+
+    if errors:
+        return ValidationResult(valid=False, errors=errors)
+    return ValidationResult(valid=True, errors=[], data=data)
+
+
+class CassetteVCR:
+    """Deterministic VCR cassette engine supporting record, replay, auto, and strict modes."""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        cassette_path: str | Path | None = None,
+        cassette_dir: str | Path = ".evalvcr/cassettes",
+        mode: str = "replay",
+        scrub: bool = True,
+        allow_fallback_match: bool = False,
+        sdk_version: str = "0.1.0",
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        if mode not in VALID_MODES:
+            raise ValueError(f"Invalid VCR mode: {mode!r}")
+        self.name = name
+        self.mode = mode
+        self.scrub_enabled = scrub
+        self.allow_fallback_match = allow_fallback_match
+        self.sdk_version = sdk_version
+        self.metadata = metadata
+
+        if cassette_path is not None:
+            self.cassette_path = Path(cassette_path)
+        else:
+            self.cassette_path = (
+                Path(cassette_dir) / f"{sanitize_cassette_name(name)}.evalvcr.json"
+            )
+
+        self._file_existed_on_load = False
+        self._loaded_cassette: dict[str, Any] | None = None
+        self._recorded: list[dict[str, Any]] = []
+        self._captured: list[dict[str, Any]] = []
+        self._consumed_indices: set[int] = set()
+        self._cursor = 0
+        self._dirty = False
+        self._total_redacted_count = 0
+        self._rules_applied: list[str] = []
+
+        self._load_from_disk()
+
+    def _load_from_disk(self) -> None:
+        if not self.cassette_path.exists():
+            self._file_existed_on_load = False
+            self._recorded = []
+            return
+
+        if self.mode == "record":
+            self._file_existed_on_load = False
+            self._recorded = []
+            return
+
+        raw_text = self.cassette_path.read_text(encoding="utf-8")
+        try:
+            parsed = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise InvalidCassetteError(
+                f'Invalid JSON in cassette file "{self.cassette_path}": {exc}'
+            ) from exc
+
+        validated = validate_cassette_v1(parsed)
+        if not validated.valid or validated.data is None:
+            raise InvalidCassetteError(
+                f'Invalid cassette file "{self.cassette_path}": {"; ".join(validated.errors)}'
+            )
+
+        self._file_existed_on_load = True
+        self._loaded_cassette = validated.data
+        self._recorded = list(validated.data["interactions"])
+
+    def is_recording_effective_mode(self) -> bool:
+        if self.mode == "record":
+            return True
+        if self.mode == "auto" and not self._file_existed_on_load:
+            return True
+        return False
+
+    def _prepare_interaction_request(
+        self,
+        kind: str,
+        provider: str,
+        request: dict[str, Any],
+    ) -> tuple[Any, str]:
+        if self.scrub_enabled:
+            scrubbed_req = scrub_value_detailed(request, "request")
+        else:
+            scrubbed_req = None
+        fingerprint = compute_fingerprint(kind, provider, request)
+        return scrubbed_req, fingerprint
+
+    def _record_interaction(
+        self,
+        kind: str,
+        provider: str,
+        request: dict[str, Any],
+        scrubbed_req: Any,
+        fingerprint: str,
+        result: dict[str, Any],
+        duration_ms: float,
+    ) -> dict[str, Any]:
+        req_value = scrubbed_req.value if scrubbed_req is not None else request
+        req_count = scrubbed_req.redacted_count if scrubbed_req is not None else 0
+        req_rules = scrubbed_req.rules_applied if scrubbed_req is not None else []
+        req_fields = scrubbed_req.scrubbed_fields if scrubbed_req is not None else []
+
+        raw_response = result.get("response", {})
+        if self.scrub_enabled:
+            scrubbed_resp = scrub_value_detailed(raw_response, "response")
+            resp_value = scrubbed_resp.value
+            resp_count = scrubbed_resp.redacted_count
+            resp_rules = scrubbed_resp.rules_applied
+            resp_fields = scrubbed_resp.scrubbed_fields
+        else:
+            resp_value = raw_response
+            resp_count = 0
+            resp_rules = []
+            resp_fields = []
+
+        self._total_redacted_count += req_count + resp_count
+        for rule in [*req_rules, *resp_rules]:
+            if rule not in self._rules_applied:
+                self._rules_applied.append(rule)
+
+        scrubbed_fields: list[str] = []
+        for field in [*req_fields, *resp_fields]:
+            if field not in scrubbed_fields:
+                scrubbed_fields.append(field)
+
+        interaction: dict[str, Any] = {
+            "seq": len(self._captured),
+            "kind": kind,
+            "provider": provider,
+            "fingerprint": fingerprint,
+            "timestamp": _utc_now_iso(),
+            "durationMs": duration_ms,
+            "request": req_value,
+            "response": resp_value,
+        }
+        if result.get("usage") is not None:
+            interaction["usage"] = result["usage"]
+        if scrubbed_fields:
+            interaction["scrubbedFields"] = scrubbed_fields
+
+        self._captured.append(interaction)
+        self._dirty = True
+        return interaction
+
+    def _replay_interaction(
+        self,
+        kind: str,
+        provider: str,
+        request: dict[str, Any],
+        scrubbed_req: Any,
+        fingerprint: str,
+    ) -> dict[str, Any]:
+        if self.mode == "strict":
+            seq = self._cursor
+            self._cursor += 1
+
+            if seq >= len(self._recorded):
+                raise CassetteDriftError(
+                    cassette_name=self.name,
+                    seq=seq,
+                    diffs=[
+                        {
+                            "path": f"interactions[{seq}]",
+                            "expected": None,
+                            "actual": build_fingerprint_envelope(kind, provider, request),
+                        }
+                    ],
+                    message=(
+                        f'Cassette strict drift in "{self.name}" at seq={seq}: '
+                        f"unexpected interaction beyond {len(self._recorded)} recorded interaction(s)"
+                    ),
+                )
+
+            recorded_item = self._recorded[seq]
+            self._consumed_indices.add(seq)
+
+            if recorded_item["fingerprint"] != fingerprint:
+                expected_env = build_fingerprint_envelope(
+                    recorded_item["kind"],
+                    recorded_item["provider"],
+                    recorded_item["request"],
+                )
+                actual_env = build_fingerprint_envelope(kind, provider, request)
+                diffs = diff_values(expected_env, actual_env)
+                if not diffs:
+                    diffs.append(
+                        {
+                            "path": "fingerprint",
+                            "expected": recorded_item["fingerprint"],
+                            "actual": fingerprint,
+                        }
+                    )
+                raise CassetteDriftError(
+                    cassette_name=self.name,
+                    seq=seq,
+                    diffs=diffs,
+                )
+
+            return recorded_item
+
+        # replay or auto (when cassette existed on disk): FIFO unconsumed match
+        matched_index = -1
+        for idx, item in enumerate(self._recorded):
+            if idx not in self._consumed_indices and item["fingerprint"] == fingerprint:
+                matched_index = idx
+                break
+
+        if matched_index == -1 and self.allow_fallback_match:
+            scrubbed_target = scrub_value(request["target"])
+            for idx, item in enumerate(self._recorded):
+                if (
+                    idx not in self._consumed_indices
+                    and item["kind"] == kind
+                    and item["request"]["target"] == scrubbed_target
+                ):
+                    matched_index = idx
+                    break
+
+        if matched_index == -1:
+            target = (
+                scrubbed_req.value["target"]
+                if scrubbed_req is not None
+                else request["target"]
+            )
+            raise CassetteMissError(
+                cassette_name=self.name,
+                kind=kind,
+                provider=provider,
+                target=target,
+                fingerprint=fingerprint,
+            )
+
+        self._consumed_indices.add(matched_index)
+        return self._recorded[matched_index]
+
+    def interact(
+        self,
+        kind: str,
+        provider: str,
+        request: dict[str, Any],
+        execute: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        scrubbed_req, fingerprint = self._prepare_interaction_request(
+            kind, provider, request
+        )
+        if self.is_recording_effective_mode():
+            start = time.perf_counter()
+            result = execute()
+            if inspect.isawaitable(result):
+                raise TypeError(
+                    "interact() received an awaitable; use ainteract() for async execute callbacks"
+                )
+            duration_ms = max(0.0, round((time.perf_counter() - start) * 1000.0, 2))
+            return self._record_interaction(
+                kind, provider, request, scrubbed_req, fingerprint, result, duration_ms
+            )
+        return self._replay_interaction(
+            kind, provider, request, scrubbed_req, fingerprint
+        )
+
+    async def ainteract(
+        self,
+        kind: str,
+        provider: str,
+        request: dict[str, Any],
+        execute: Callable[[], Any],
+    ) -> dict[str, Any]:
+        scrubbed_req, fingerprint = self._prepare_interaction_request(
+            kind, provider, request
+        )
+        if self.is_recording_effective_mode():
+            start = time.perf_counter()
+            result = execute()
+            if inspect.isawaitable(result):
+                result = await result
+            duration_ms = max(0.0, round((time.perf_counter() - start) * 1000.0, 2))
+            return self._record_interaction(
+                kind, provider, request, scrubbed_req, fingerprint, result, duration_ms
+            )
+        return self._replay_interaction(
+            kind, provider, request, scrubbed_req, fingerprint
+        )
+
+    def verify_complete(self) -> None:
+        if self.mode != "strict":
+            return
+        if len(self._consumed_indices) < len(self._recorded):
+            unconsumed: list[dict[str, Any]] = []
+            for idx, item in enumerate(self._recorded):
+                if idx not in self._consumed_indices:
+                    unconsumed.append(
+                        {
+                            "path": f"interactions[{idx}]",
+                            "expected": {
+                                "kind": item["kind"],
+                                "provider": item["provider"],
+                                "target": item["request"]["target"],
+                            },
+                            "actual": None,
+                        }
+                    )
+            raise CassetteDriftError(
+                cassette_name=self.name,
+                seq=self._cursor,
+                diffs=unconsumed,
+                message=(
+                    f'Cassette strict drift in "{self.name}": '
+                    f"{len(unconsumed)} unconsumed trailing interaction(s)"
+                ),
+            )
+
+    def get_cassette(self) -> dict[str, Any]:
+        now = _utc_now_iso()
+        interactions = (
+            self._captured if self.is_recording_effective_mode() else self._recorded
+        )
+        cassette: dict[str, Any] = {
+            "schemaVersion": "evalvcr.cassette.v1",
+            "id": (
+                self._loaded_cassette["id"]
+                if self._loaded_cassette is not None
+                else str(uuid.uuid4())
+            ),
+            "name": self.name,
+            "createdAt": (
+                self._loaded_cassette["createdAt"]
+                if self._loaded_cassette is not None
+                else now
+            ),
+            "updatedAt": now,
+            "runtime": {
+                "language": "python",
+                "sdkVersion": self.sdk_version,
+                "pythonVersion": platform.python_version(),
+            },
+            "scrubbing": {
+                "enabled": self.scrub_enabled,
+                "redactedCount": self._total_redacted_count,
+                "rulesApplied": list(self._rules_applied),
+            },
+            "interactions": list(interactions),
+        }
+        if self.metadata is not None:
+            cassette["metadata"] = self.metadata
+        return cassette
+
+    def get_stats(self) -> dict[str, Any]:
+        return {
+            "recordedCount": len(self._recorded),
+            "capturedCount": len(self._captured),
+            "consumedCount": len(self._consumed_indices),
+            "cursor": self._cursor,
+            "dirty": self._dirty,
+        }
+
+    def save(self) -> str:
+        cassette = self.get_cassette()
+        self.cassette_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cassette_path.write_text(
+            json.dumps(cassette, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        self._loaded_cassette = cassette
+        self._recorded = list(cassette["interactions"])
+        self._file_existed_on_load = True
+        self._dirty = False
+        return str(self.cassette_path)
+
+    def save_if_dirty(self) -> None:
+        if self._dirty or (self.mode == "record" and not self._file_existed_on_load):
+            self.save()
+
+    def close(self) -> None:
+        self.save_if_dirty()
+        self.verify_complete()
+
+    def __enter__(self) -> CassetteVCR:
+        return self
+
+    def __exit__(self, exc_type: Any, _exc_val: Any, _exc_tb: Any) -> None:
+        self.save_if_dirty()
+        if exc_type is None:
+            self.verify_complete()
+
+
+VCREngine = CassetteVCR
+
+
+def with_vcr(
+    name: str,
+    fn: Callable[[CassetteVCR], Any],
+    **options: Any,
+) -> Any:
+    with CassetteVCR(name, **options) as vcr:
+        return fn(vcr)

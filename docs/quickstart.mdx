@@ -1,0 +1,63 @@
+---
+title: "Quickstart"
+description: "Install evalvcr and run your first deterministic AI-agent or MCP evaluation."
+---
+
+## Install (TypeScript)
+
+```bash
+npm install -D evalvcr @evalvcr/scorers
+```
+
+## Write an Evaluation Suite
+
+Create `evals/support-agent.eval.mjs` (or `.ts` on Node `>= 22.6`):
+
+```js
+import { defineEval, wrapAnthropic } from "evalvcr";
+import { contains, piiLeakGuard, toolCallAccuracy } from "@evalvcr/scorers";
+
+defineEval("support-agent", {
+  mode: "auto",
+  scoreThreshold: 0.8,
+  trialCount: 1,
+  data: [
+    {
+      name: "refund policy lookup",
+      input: "Where is order #1042?",
+      expected: {
+        toolCalls: [{ name: "lookup_order" }],
+      },
+    },
+  ],
+  scorers: [
+    contains({ substrings: ["order"] }),
+    toolCallAccuracy(),
+    piiLeakGuard(),
+  ],
+  async task(input, ctx) {
+    const client = wrapAnthropic(myAnthropicClient, ctx.vcr);
+    const msg = await client.messages.create({
+      model: "claude-sonnet-4-5",
+      messages: [{ role: "user", content: input }],
+    });
+    return {
+      text: msg.content?.[0]?.text ?? "",
+      toolCalls: [{ name: "lookup_order" }],
+    };
+  },
+});
+```
+
+## Run & Inspect
+
+```bash
+# Record on first run, replay on subsequent runs
+npx evalvcr run ./evals --mode auto
+
+# Enforce strict replay in CI
+npx evalvcr run ./evals --mode strict --fail-on error
+
+# Launch the local Web UI
+npx evalvcr serve --host 127.0.0.1 --port 4310
+```

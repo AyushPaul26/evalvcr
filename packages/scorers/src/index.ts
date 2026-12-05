@@ -1,0 +1,57 @@
+// packages/scorers/src/index.ts
+// language: TypeScript | runtime: Node >= 20 (ESM) | barrel exports for @evalvcr/scorers
+
+export { exactMatch, type ExactMatchOptions } from "./scorers/exact-match.js";
+export { contains, type ContainsOptions } from "./scorers/contains.js";
+export {
+  jsonSchema,
+  type JsonSchemaNode,
+  type JsonSchemaOptions,
+} from "./scorers/json-schema.js";
+export {
+  toolCallAccuracy,
+  type ToolCallSpec,
+  type ToolCallAccuracyOptions,
+} from "./scorers/tool-call-accuracy.js";
+export {
+  toolCallOrder,
+  type ToolCallOrderOptions,
+} from "./scorers/tool-call-order.js";
+export {
+  latencyBudget,
+  type LatencyBudgetOptions,
+} from "./scorers/latency-budget.js";
+export {
+  tokenCostBudget,
+  type TokenCostBudgetOptions,
+} from "./scorers/token-cost-budget.js";
+export {
+  levenshteinSimilarity,
+  type LevenshteinSimilarityOptions,
+} from "./scorers/levenshtein-similarity.js";
+export {
+  piiLeakGuard,
+  type SecurityGuardOptions,
+} from "./scorers/pii-leak-guard.js";
+export {
+  promptInjectionGuard,
+  type PromptInjectionGuardOptions,
+} from "./scorers/prompt-injection-guard.js";
+export {
+  sqlDestructiveGuard,
+  type SqlDestructiveGuardOptions,
+} from "./scorers/sql-destructive-guard.js";
+export {
+  secretLeakGuard,
+  type SecretLeakGuardOptions,
+} from "./scorers/secret-leak-guard.js";
+export {
+  testIntegrityGuard,
+  type TestIntegrityGuardOptions,
+} from "./scorers/test-integrity-guard.js";
+export {
+  llmJudge,
+  type LlmJudgeDecision,
+  type LlmJudgeCache,
+  type LlmJudgeOptions,
+} from "./scorers/llm-judge.js";

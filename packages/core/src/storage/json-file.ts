@@ -1,0 +1,109 @@
+// packages/core/src/storage/json-file.ts
+// language: TypeScript | runtime: Node >= 20 (ESM) | pure-JS JSON file history storage
+
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { EvalStorage, ReportV1, RunSummaryRecord } from "../types.js";
+
+interface HistoryFileShape {
+  version: 1;
+  runs: ReportV1[];
+}
+
+export class JsonFileStorage implements EvalStorage {
+  readonly filePath: string;
+  private runs: ReportV1[] = [];
+  private initialized = false;
+
+  constructor(dirOrFilePath = ".evalvcr") {
+    this.filePath = dirOrFilePath.endsWith(".json")
+      ? dirOrFilePath
+      : join(dirOrFilePath, "history.json");
+  }
+
+  async init(): Promise<void> {
+    if (this.initialized) {
+      return;
+    }
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    if (existsSync(this.filePath)) {
+      const raw = readFileSync(this.filePath, "utf8").trim();
+      if (raw.length > 0) {
+        const parsed = JSON.parse(raw) as Partial<HistoryFileShape>;
+        this.runs = Array.isArray(parsed.runs) ? parsed.runs : [];
+      }
+    }
+    this.initialized = true;
+  }
+
+  private persist(): void {
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    const tmpPath = `${this.filePath}.tmp`;
+    const payload: HistoryFileShape = {
+      version: 1,
+      runs: this.runs,
+    };
+    writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    renameSync(tmpPath, this.filePath);
+  }
+
+  async saveRun(report: ReportV1): Promise<void> {
+    if (!this.initialized) {
+      await this.init();
+    }
+    const idx = this.runs.findIndex((r) => r.runId === report.runId);
+    if (idx >= 0) {
+      this.runs[idx] = report;
+    } else {
+      this.runs.unshift(report);
+    }
+    // Keep up to 500 most recent runs to bound disk usage
+    if (this.runs.length > 500) {
+      this.runs = this.runs.slice(0, 500);
+    }
+    this.persist();
+  }
+
+  async getRun(runId: string): Promise<ReportV1 | null> {
+    if (!this.initialized) {
+      await this.init();
+    }
+    return this.runs.find((r) => r.runId === runId) ?? null;
+  }
+
+  async listRuns(opts?: {
+    limit?: number;
+    branch?: string;
+  }): Promise<RunSummaryRecord[]> {
+    if (!this.initialized) {
+      await this.init();
+    }
+    const limit = Math.max(1, Math.min(opts?.limit ?? 50, 500));
+    const filtered = opts?.branch
+      ? this.runs.filter((r) => r.runtime.branch === opts.branch)
+      : this.runs;
+
+    const sorted = [...filtered].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+
+    return sorted.slice(0, limit).map((r) => ({
+      runId: r.runId,
+      createdAt: r.createdAt,
+      status: r.status,
+      mode: r.mode,
+      averageScore: r.summary.averageScore,
+      passRate: r.summary.passRate,
+      durationMs: r.durationMs,
+      casesTotal: r.summary.casesTotal,
+      casesPassed: r.summary.casesPassed,
+      findingsCount: r.summary.findingsCount,
+      ...(r.runtime.branch !== undefined ? { branch: r.runtime.branch } : {}),
+      ...(r.runtime.gitSha !== undefined ? { gitSha: r.runtime.gitSha } : {}),
+    }));
+  }
+
+  async close(): Promise<void> {
+    this.initialized = false;
+  }
+}

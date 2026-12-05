@@ -1,0 +1,21 @@
+### Summary
+
+<!-- Briefly describe what this PR changes and why. -->
+
+### Verification
+
+```bash
+pnpm ci
+```
+
+<!-- If Python or Action files were touched, also include:
+python -m unittest discover -s python/evalvcr/tests -t python/evalvcr/tests -v
+node --test action/test/action.test.mjs
+-->
+
+### Checklist
+
+- [ ] Tests added/updated and passing locally
+- [ ] `README.md` / `docs/` updated if CLI flags, exports, or schemas changed
+- [ ] Zero secrets, API keys, or unscrubbed PII committed in fixtures or cassettes
+- [ ] Preserves `evalvcr`'s zero-runtime-dependency and local-first MIT principles

@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ts-and-action:
+    name: TypeScript & Action (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["20", "22"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace
+        run: pnpm build
+
+      - name: Typecheck workspace
+        run: pnpm typecheck
+
+      - name: Run workspace unit & integration tests
+        run: pnpm test
+
+      - name: Syntax-check & test GitHub Action scripts
+        run: |
+          for f in action/*.mjs action/test/*.mjs; do node --check "$f"; done
+          node --test action/test/action.test.mjs
+
+      - name: CLI E2E smoke check & exit codes
+        run: |
+          node packages/core/dist/cli.js --help
+          set +e
+          node packages/core/dist/cli.js inspect ./definitely-not-existing-path.json
+          EXIT_CODE=$?
+          set -e
+          if [ "$EXIT_CODE" -ne 2 ]; then
+            echo "Expected exit code 2 for missing inspect file, got $EXIT_CODE"
+            exit 1
+          fi
+
+  python:
+    name: Python Companion & Interop (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python ${{ matrix.python }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Setup Node.js 22 for TS-Python interop
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Build TS core for interop tests
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter evalvcr build
+
+      - name: Install Python package and pytest
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ./python/evalvcr pytest
+
+      - name: Run Python unittest suite (with TS interop)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/python/evalvcr/src
+        run: python -m unittest discover -s python/evalvcr/tests -t python/evalvcr/tests -v
+
+      - name: Run Python pytest suite (including pytest11 plugin)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/python/evalvcr/src
+        run: pytest python/evalvcr/tests -v
+
+      - name: Python CLI smoke & exit code check
+        run: |
+          evalvcr --help
+          set +e
+          evalvcr inspect ./definitely-not-existing-path.json
+          EXIT_CODE=$?
+          set -e
+          if [ "$EXIT_CODE" -ne 2 ]; then
+            echo "Expected exit code 2 for missing inspect file, got $EXIT_CODE"
+            exit 1
+          fi
+
+  playground:
+    name: Playground Static Build (Vercel)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and test @evalvcr/playground
+        run: |
+          pnpm --filter @evalvcr/playground build
+          pnpm --filter @evalvcr/playground test

@@ -1,0 +1,98 @@
+# python/evalvcr/src/evalvcr/pytest_plugin.py
+# language: Python >= 3.10 | guarded optional pytest plugin (`pytest11` entry point)
+
+from __future__ import annotations
+
+from typing import Any, Iterator
+
+from evalvcr.cassette import CassetteVCR, sanitize_cassette_name
+
+try:
+    import pytest  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - verified when pytest is absent
+    pytest = None  # type: ignore[assignment]
+
+
+def pytest_addoption(parser: Any) -> None:
+    group = parser.getgroup("evalvcr", "Deterministic AI-agent & MCP VCR replay")
+    group.addoption(
+        "--evalvcr-mode",
+        action="store",
+        default="replay",
+        choices=("record", "replay", "auto", "strict"),
+        help="VCR mode for evalvcr_cassette fixture (default: replay)",
+    )
+    group.addoption(
+        "--evalvcr-cassette-dir",
+        action="store",
+        default=".evalvcr/cassettes",
+        help="Directory for .evalvcr.json cassettes (default: .evalvcr/cassettes)",
+    )
+
+
+def pytest_configure(config: Any) -> None:
+    config.addinivalue_line(
+        "markers",
+        "evalvcr(mode=..., cassette=...): configure evalvcr_cassette replay/record options",
+    )
+
+
+def resolve_cassette_options(request: Any) -> tuple[str, str, str]:
+    config = getattr(request, "config", None)
+    cli_mode = config.getoption("--evalvcr-mode") if config is not None else "replay"
+    cli_dir = (
+        config.getoption("--evalvcr-cassette-dir")
+        if config is not None
+        else ".evalvcr/cassettes"
+    )
+
+    node = getattr(request, "node", None)
+    marker = node.get_closest_marker("evalvcr") if node is not None else None
+    marker_kwargs = dict(getattr(marker, "kwargs", {}) or {}) if marker is not None else {}
+
+    mode = str(marker_kwargs.get("mode") or cli_mode or "replay")
+    cassette_dir = str(marker_kwargs.get("cassette_dir") or cli_dir or ".evalvcr/cassettes")
+    raw_name = (
+        marker_kwargs.get("cassette")
+        or getattr(node, "name", None)
+        or getattr(request, "nodeid", None)
+        or "default"
+    )
+    cassette_name = sanitize_cassette_name(str(raw_name))
+    return cassette_name, mode, cassette_dir
+
+
+def _cassette_context(request: Any) -> Iterator[CassetteVCR]:
+    cassette_name, mode, cassette_dir = resolve_cassette_options(request)
+    vcr = CassetteVCR(
+        cassette_name,
+        cassette_dir=cassette_dir,
+        mode=mode,
+    )
+    yield vcr
+
+    rep_call = getattr(getattr(request, "node", None), "rep_call", None)
+    test_failed = bool(getattr(rep_call, "failed", False))
+
+    if mode in ("record", "auto"):
+        vcr.save_if_dirty()
+    if mode == "strict" and not test_failed:
+        vcr.verify_complete()
+
+
+if pytest is not None:
+
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_runtest_makereport(item: Any, call: Any) -> Any:  # pragma: no cover
+        outcome = yield
+        rep = outcome.get_result()
+        setattr(item, f"rep_{rep.when}", rep)
+
+    @pytest.fixture
+    def evalvcr_cassette(request: Any) -> Iterator[CassetteVCR]:
+        yield from _cassette_context(request)
+
+else:
+
+    def evalvcr_cassette(request: Any) -> Iterator[CassetteVCR]:
+        yield from _cassette_context(request)

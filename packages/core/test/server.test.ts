@@ -1,0 +1,118 @@
+// packages/core/test/server.test.ts
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { withVCR } from "../src/cassette.js";
+import { startServer } from "../src/server.js";
+import { createLocalStorage } from "../src/storage/index.js";
+import type { ReportV1 } from "../src/types.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-server-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("server", () => {
+  it("serves dashboard HTML and runs/cassettes REST endpoints on ephemeral port 0", async () => {
+    const dir = makeTempDir();
+    const cassetteDir = join(dir, "cassettes");
+
+    const sampleReport: ReportV1 = {
+      schemaVersion: "evalvcr.report.v1",
+      runId: "srv-run-1",
+      createdAt: "2026-12-06T00:00:00.000Z",
+      durationMs: 10,
+      mode: "replay",
+      runtime: { language: "typescript", version: process.version },
+      threshold: 0.7,
+      status: "passed",
+      exitCode: 0,
+      summary: {
+        suitesTotal: 1,
+        suitesPassed: 1,
+        casesTotal: 1,
+        casesPassed: 1,
+        casesFailed: 0,
+        trialsTotal: 1,
+        averageScore: 1,
+        passRate: 1,
+        totalDurationMs: 10,
+        totalTokens: 0,
+        totalCostUsd: 0,
+        findingsCount: 0,
+        findingsBySeverity: { error: 0, warning: 0, info: 0 },
+      },
+      suites: [],
+      findings: [],
+    };
+
+    const storage = await createLocalStorage(dir);
+    await storage.saveRun(sampleReport);
+    await storage.close();
+
+    await withVCR({ name: "ui-cassette", cassetteDir, mode: "record" }, async (vcr) => {
+      await vcr.interact({
+        kind: "http.fetch",
+        provider: "example.com",
+        request: { method: "GET", target: "https://example.com/ping" },
+        execute: () => ({ response: { status: 200, body: { ok: true } } }),
+      });
+    });
+
+    const handle = await startServer({
+      host: "127.0.0.1",
+      port: 0,
+      storageDir: dir,
+      cassetteDir,
+    });
+
+    try {
+      expect(handle.port).toBeGreaterThan(0);
+
+      const htmlRes = await fetch(`${handle.url}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(await htmlRes.text()).toContain("evalvcr");
+
+      const healthRes = await fetch(`${handle.url}/api/health`);
+      expect(healthRes.status).toBe(200);
+      expect(await healthRes.json()).toMatchObject({ ok: true, service: "evalvcr" });
+
+      const runsRes = await fetch(`${handle.url}/api/runs`);
+      const runsJson = (await runsRes.json()) as { runs: Array<{ runId: string }> };
+      expect(runsJson.runs.map((r) => r.runId)).toContain("srv-run-1");
+
+      const runDetailRes = await fetch(`${handle.url}/api/runs/srv-run-1`);
+      expect(runDetailRes.status).toBe(200);
+      expect(await runDetailRes.json()).toMatchObject({ runId: "srv-run-1" });
+
+      const missingRun = await fetch(`${handle.url}/api/runs/does-not-exist`);
+      expect(missingRun.status).toBe(404);
+
+      const casRes = await fetch(`${handle.url}/api/cassettes`);
+      const casJson = (await casRes.json()) as {
+        cassettes: Array<{ name: string; file: string }>;
+      };
+      expect(casJson.cassettes).toHaveLength(1);
+      expect(casJson.cassettes[0].name).toBe("ui-cassette");
+
+      const casDetail = await fetch(
+        `${handle.url}/api/cassettes/${encodeURIComponent(casJson.cassettes[0].file)}`
+      );
+      expect(casDetail.status).toBe(200);
+      expect(await casDetail.json()).toMatchObject({ name: "ui-cassette" });
+    } finally {
+      await handle.close();
+    }
+  });
+});

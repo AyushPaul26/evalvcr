@@ -1,0 +1,155 @@
+# python/evalvcr/tests/test_cli.py
+# language: Python >= 3.10 | unittest suite for CLI commands & exit codes 0/1/2
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+
+
+def _run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(SRC_DIR)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [sys.executable, "-m", "evalvcr", *args],
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+class TestCLI(unittest.TestCase):
+    def test_missing_path_returns_exit_2_without_traceback(self) -> None:
+        proc = _run_cli("inspect", "./definitely-not-existing-path.json")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("evalvcr:", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_invalid_cli_flag_returns_exit_2_without_traceback(self) -> None:
+        proc = _run_cli("run", "--unknown-flag")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("evalvcr:", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_run_inspect_scrub_export_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            eval_file = tmp_path / "sample_eval.py"
+            eval_file.write_text(
+                "\n".join(
+                    [
+                        "from evalvcr import define_eval, exact_match",
+                        "from evalvcr.interceptors import wrap_http_call",
+                        "",
+                        "def _mock_http(method, url, **_kw):",
+                        "    return {'status': 200, 'headers': {}, 'body': 'ok'}",
+                        "",
+                        "def _task(inp, ctx):",
+                        "    http = wrap_http_call(ctx.vcr, transport=_mock_http)",
+                        "    res = http('https://example.com/' + str(inp))",
+                        "    return res['body']",
+                        "",
+                        "define_eval(",
+                        "    'cli-smoke',",
+                        "    data=[{'name': 'c1', 'input': 'ping', 'expected': 'ok'}],",
+                        "    task=_task,",
+                        "    scorers=[exact_match()],",
+                        ")",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            cassette_dir = tmp_path / "cassettes"
+            report_path = tmp_path / "report.json"
+
+            # Record run -> exit 0
+            rec = _run_cli(
+                "run",
+                str(eval_file),
+                "--mode",
+                "record",
+                "--cassette-dir",
+                str(cassette_dir),
+                "--json",
+                "--output",
+                str(report_path),
+            )
+            self.assertEqual(rec.returncode, 0, msg=rec.stderr)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["schemaVersion"], "evalvcr.report.v1")
+            self.assertEqual(report["status"], "passed")
+            self.assertEqual(report["exitCode"], 0)
+
+            # Strict replay -> exit 0
+            rep = _run_cli(
+                "run",
+                str(eval_file),
+                "--mode",
+                "strict",
+                "--cassette-dir",
+                str(cassette_dir),
+                "--format",
+                "json",
+            )
+            self.assertEqual(rep.returncode, 0, msg=rep.stderr)
+
+            # Inspect cassette
+            cassette_file = cassette_dir / "cli-smoke--c1.evalvcr.json"
+            insp = _run_cli("inspect", str(cassette_file), "--json")
+            self.assertEqual(insp.returncode, 0, msg=insp.stderr)
+            self.assertEqual(json.loads(insp.stdout)["schemaVersion"], "evalvcr.cassette.v1")
+
+            # Export SARIF & Markdown
+            sarif_out = tmp_path / "out.sarif"
+            exp = _run_cli("export", str(report_path), "--format", "sarif", "--output", str(sarif_out))
+            self.assertEqual(exp.returncode, 0, msg=exp.stderr)
+            sarif = json.loads(sarif_out.read_text(encoding="utf-8"))
+            self.assertEqual(sarif["version"], "2.1.0")
+
+            md = _run_cli("export", str(report_path), "--format", "markdown")
+            self.assertEqual(md.returncode, 0, msg=md.stderr)
+            self.assertIn("## evalvcr Report", md.stdout)
+
+            # Scrub cassette
+            sc = _run_cli("scrub", str(cassette_file), "--write", "--json")
+            self.assertEqual(sc.returncode, 0, msg=sc.stderr)
+
+            # Threshold failure -> exit 1
+            fail_file = tmp_path / "fail_eval.py"
+            fail_file.write_text(
+                "\n".join(
+                    [
+                        "from evalvcr import define_eval, exact_match",
+                        "define_eval(",
+                        "    'failing-suite',",
+                        "    data=[{'name': 'bad', 'input': 'a', 'expected': 'b'}],",
+                        "    task=lambda inp, _ctx: inp,",
+                        "    scorers=[exact_match()],",
+                        "    score_threshold=0.9,",
+                        ")",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            fail_proc = _run_cli("run", str(fail_file), "--mode", "replay", "--json")
+            self.assertEqual(fail_proc.returncode, 1)
+            fail_report = json.loads(fail_proc.stdout)
+            self.assertEqual(fail_report["status"], "failed")
+            self.assertEqual(fail_report["exitCode"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

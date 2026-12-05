@@ -1,0 +1,149 @@
+// apps/playground/src/markdown.ts
+// language: TypeScript | runtime: Browser SPA (ES2022) | Markdown PR summary generator
+
+import { computeCassetteDrift } from "./schema";
+import type { CassetteV1, LoadedArtifact, ReportV1 } from "./types";
+
+function escapeCell(value: unknown): string {
+  const str = String(value ?? "");
+  return str
+    .replace(/\|/g, "\\|")
+    .replace(/\r?\n/g, " ")
+    .trim();
+}
+
+function formatPct(value: number): string {
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+function formatCost(cost: number): string {
+  return `$${cost.toFixed(4)}`;
+}
+
+export function generateReportMarkdown(report: ReportV1): string {
+  const icon =
+    report.status === "passed"
+      ? "✅"
+      : report.status === "failed"
+        ? "❌"
+        : "⚠️";
+  const lines: string[] = [
+    `## ${icon} evalvcr Evaluation Summary (\`${escapeCell(report.status.toUpperCase())}\`)`,
+    "",
+    `- **Run ID:** \`${escapeCell(report.runId)}\` | **Mode:** \`${escapeCell(report.mode)}\` | **Runtime:** \`${escapeCell(report.runtime.language)} ${escapeCell(report.runtime.version)}\``,
+    `- **Score:** **${formatPct(report.summary.averageScore)}** (threshold ${formatPct(report.threshold)}) | **Pass Rate:** ${formatPct(report.summary.passRate)} (${report.summary.casesPassed}/${report.summary.casesTotal} cases)`,
+    `- **Usage:** ${report.summary.totalTokens.toLocaleString("en-US")} tokens · ${formatCost(report.summary.totalCostUsd)} · ${Math.round(report.summary.totalDurationMs)} ms`,
+    "",
+    "| Suite | Cases | Avg Score | Threshold | Duration | Status |",
+    "| :--- | :---: | :---: | :---: | :---: | :---: |",
+  ];
+
+  for (const suite of report.suites) {
+    const passedCases = suite.cases.filter((c) => c.passed).length;
+    const statusBadge = suite.passed ? "PASS" : "FAIL";
+    lines.push(
+      `| ${escapeCell(suite.name)} | ${passedCases}/${suite.cases.length} | ${formatPct(suite.averageScore)} | ${formatPct(suite.threshold)} | ${Math.round(suite.durationMs)} ms | **${statusBadge}** |`
+    );
+  }
+
+  if (report.findings.length > 0) {
+    lines.push("");
+    lines.push(
+      `### Security & Integrity Findings (${report.findings.length} total: ${report.summary.findingsBySeverity.error} error, ${report.summary.findingsBySeverity.warning} warning, ${report.summary.findingsBySeverity.info} info)`
+    );
+    lines.push("");
+    lines.push("| Severity | Rule | Location | Message |");
+    lines.push("| :--- | :--- | :--- | :--- |");
+    for (const finding of report.findings.slice(0, 15)) {
+      const location =
+        [finding.suite, finding.caseName].filter(Boolean).join(" / ") ||
+        finding.file ||
+        "-";
+      lines.push(
+        `| \`${escapeCell(finding.severity)}\` | \`${escapeCell(finding.ruleId)}\` | ${escapeCell(location)} | ${escapeCell(finding.message)} |`
+      );
+    }
+  } else {
+    lines.push("");
+    lines.push("_No security or integrity findings detected._");
+  }
+
+  return lines.join("\n");
+}
+
+export function generateCassetteMarkdown(cassette: CassetteV1): string {
+  let totalTokens = 0;
+  let totalCost = 0;
+  for (const item of cassette.interactions) {
+    totalTokens +=
+      item.usage?.totalTokens ??
+      (item.usage?.inputTokens ?? 0) + (item.usage?.outputTokens ?? 0);
+    totalCost += item.usage?.costUsd ?? 0;
+  }
+
+  const lines: string[] = [
+    `## 📼 evalvcr Cassette Summary: \`${escapeCell(cassette.name)}\``,
+    "",
+    `- **Schema:** \`${escapeCell(cassette.schemaVersion)}\` | **Runtime:** \`${escapeCell(cassette.runtime.language)} ${escapeCell(cassette.runtime.sdkVersion)}\``,
+    `- **Interactions:** ${cassette.interactions.length} | **Scrubbed Secrets/PII:** ${cassette.scrubbing.redactedCount} (${cassette.scrubbing.rulesApplied.join(", ") || "none"})`,
+    `- **Tokens & Cost:** ${totalTokens.toLocaleString("en-US")} tokens · ${formatCost(totalCost)}`,
+    "",
+    "| # | Kind | Provider | Target / Method | Duration | Scrubbed |",
+    "| :---: | :--- | :--- | :--- | :---: | :---: |",
+  ];
+
+  for (const item of cassette.interactions) {
+    const target =
+      item.request.mcp?.method ??
+      item.request.sdk?.operation ??
+      item.request.target;
+    lines.push(
+      `| ${item.seq} | \`${escapeCell(item.kind)}\` | ${escapeCell(item.provider)} | \`${escapeCell(target)}\` | ${Math.round(item.durationMs)} ms | ${item.scrubbedFields?.length ?? 0} |`
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export function generateDriftMarkdown(
+  name: string,
+  expected: CassetteV1,
+  actual: CassetteV1
+): string {
+  const drift = computeCassetteDrift(expected, actual);
+  const icon = drift.hasDrift ? "❌" : "✅";
+  const lines: string[] = [
+    `## ${icon} evalvcr Strict Replay Drift Report: \`${escapeCell(name)}\``,
+    "",
+    `- **Matched:** ${drift.matchedCount} | **Drifted:** ${drift.driftedCount} | **Missing:** ${drift.missingCount} | **Extra:** ${drift.extraCount}`,
+    "",
+    "| Seq | Status | Kind / Target | Diff Paths |",
+    "| :---: | :---: | :--- | :--- |",
+  ];
+
+  for (const entry of drift.entries) {
+    const target = entry.actualTarget ?? entry.expectedTarget ?? "-";
+    const diffSummary =
+      entry.diffs.length > 0
+        ? entry.diffs
+            .slice(0, 3)
+            .map((d) => `\`${d.path}\``)
+            .join(", ")
+        : "exact fingerprint match";
+    lines.push(
+      `| ${entry.seq} | **${escapeCell(entry.status.toUpperCase())}** | \`${escapeCell(target)}\` | ${diffSummary} |`
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export function generateMarkdownSummary(artifact: LoadedArtifact): string {
+  if (artifact.kind === "report") {
+    return generateReportMarkdown(artifact.report);
+  }
+  if (artifact.kind === "cassette") {
+    return generateCassetteMarkdown(artifact.cassette);
+  }
+  return generateDriftMarkdown(artifact.name, artifact.expected, artifact.actual);
+}

@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a bug in evalvcr (CLI, VCR engine, scorers, Python SDK, or Playground)
+title: "[BUG]: "
+labels: ["bug", "triage"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - "evalvcr (TypeScript Core / CLI)"
+        - "@evalvcr/scorers"
+        - "@evalvcr/storage-neon"
+        - "evalvcr (Python / pytest)"
+        - "@evalvcr/playground"
+        - "GitHub Action / Docker"
+        - "Documentation"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands, eval snippet, or sanitized cassette sample. Never paste real API keys or PII.
+      value: |
+        ```bash
+        evalvcr run ./evals --mode replay
+        ```
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      value: |
+        - OS:
+        - Node.js / Python version:
+        - evalvcr version:
+    validations:
+      required: true

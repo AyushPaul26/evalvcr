@@ -213,14 +213,9 @@ Full Mintlify-ready guides live under [`docs/`](docs/):
 
 ---
 
-## Contributing & Sponsorship
+## Contributing
 
-We love first-time contributors! Check out the [5-minute atomic scorer guide](CONTRIBUTING.md) and open `good first issue` specs.
-
-- **Infrastructure & OSS Acknowledgments (Sponsor-Ready):**
-  - Optional PR-branch persistence adapter built for the [Neon Open Source Program](https://neon.com/programs/open-source) (`@evalvcr/storage-neon`).
-  - Multi-arch container image packaged for the [Docker-Sponsored Open Source (DSOS) Program](https://www.docker.com/community/open-source/application/).
-  - Support ongoing maintenance via [GitHub Sponsors](https://github.com/sponsors/evalvcr).
+Contributions are welcome — see [CONTRIBUTING.md](https://github.com/evalvcr/evalvcr/blob/main/CONTRIBUTING.md) for local setup, the atomic scorer guide, and TS/Python schema parity rules.
 
 ## License
 

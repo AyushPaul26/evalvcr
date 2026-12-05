@@ -43,6 +43,10 @@
   "navbar": {
     "links": [
       {
+        "label": "Playground",
+        "href": "https://evalvcr.vercel.app"
+      },
+      {
         "label": "GitHub",
         "href": "https://github.com/evalvcr/evalvcr"
       }

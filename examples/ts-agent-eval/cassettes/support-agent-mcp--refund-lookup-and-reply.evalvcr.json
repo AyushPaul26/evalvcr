@@ -1,0 +1,95 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "c2440486-1af1-43a9-b807-1ea6b9d16178",
+  "name": "support-agent-mcp--refund-lookup-and-reply",
+  "createdAt": "2026-12-05T22:49:50.204Z",
+  "updatedAt": "2026-12-05T22:49:50.204Z",
+  "runtime": {
+    "language": "typescript",
+    "sdkVersion": "0.1.0",
+    "nodeVersion": "v24.11.0"
+  },
+  "scrubbing": {
+    "enabled": true,
+    "redactedCount": 0,
+    "rulesApplied": []
+  },
+  "interactions": [
+    {
+      "seq": 0,
+      "kind": "mcp.stdio",
+      "provider": "orders-mcp",
+      "fingerprint": "4afd7fb7ba826897d94b66ccfa2bfb2bb97819d4bd442b3e89cf7998e7c37d31",
+      "timestamp": "2026-12-05T22:49:50.202Z",
+      "durationMs": 0.11,
+      "request": {
+        "method": "POST",
+        "target": "mcp://orders-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup_order",
+            "arguments": {
+              "orderId": "ORD-94821"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "orderId": "ORD-94821",
+            "status": "delivered",
+            "amountUsd": 49,
+            "eligibleForRefund": true
+          }
+        }
+      }
+    },
+    {
+      "seq": 1,
+      "kind": "llm.chat",
+      "provider": "openai",
+      "fingerprint": "ad0aa1de46b6a9e3d6486b67455f1fcd613e7b972bd21cc9aaf7c0fe065b6e3b",
+      "timestamp": "2026-12-05T22:49:50.204Z",
+      "durationMs": 0.29,
+      "request": {
+        "method": "doGenerate",
+        "target": "ai-sdk://openai/gpt-4o-mini",
+        "body": {
+          "prompt": "Customer question: Can I get a refund on order ORD-94821?\nOrder context: {\"orderId\":\"ORD-94821\",\"status\":\"delivered\",\"amountUsd\":49,\"eligibleForRefund\":true}"
+        },
+        "sdk": {
+          "adapter": "vercel-ai",
+          "model": "gpt-4o-mini",
+          "operation": "doGenerate"
+        }
+      },
+      "response": {
+        "body": {
+          "text": "Order ORD-94821 ($49) is delivered and eligible for a full refund within 30 days.",
+          "usage": {
+            "promptTokens": 84,
+            "completionTokens": 21,
+            "totalTokens": 105
+          },
+          "finishReason": "stop"
+        },
+        "sdk": {
+          "text": "Order ORD-94821 ($49) is delivered and eligible for a full refund within 30 days.",
+          "finishReason": "stop"
+        }
+      },
+      "usage": {
+        "inputTokens": 84,
+        "outputTokens": 21,
+        "totalTokens": 105
+      }
+    }
+  ]
+}

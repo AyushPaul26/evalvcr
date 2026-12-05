@@ -13,11 +13,19 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "demo": "node packages/core/dist/cli.js run examples/ts-agent-eval --mode strict --cassette-dir examples/ts-agent-eval/cassettes",
     "ci": "pnpm build && pnpm typecheck && pnpm test"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "typescript": "^5.8.0",
-    "vitest": "^3.1.0"
+    "vitest": "^4.1.12"
+  },
+  "pnpm": {
+    "overrides": {
+      "nanoid": ">=3.3.18",
+      "postcss": ">=8.5.23",
+      "source-map-js": ">=1.2.2"
+    }
   }
 }

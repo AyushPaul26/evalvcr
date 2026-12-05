@@ -54,6 +54,24 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 npm install -D evalvcr @evalvcr/scorers
 ```
 
+Or clone this repository and run the offline MCP + LLM demo right away (zero API keys needed):
+
+```bash
+git clone https://github.com/evalvcr/evalvcr.git
+cd evalvcr && pnpm install && pnpm build && pnpm demo
+```
+
+```text
+evalvcr PASSED (mode=strict, threshold=0.7, duration=10.4ms)
+Suites: 1/1 passed | Cases: 2/2 passed | Avg Score: 100.0% | Pass Rate: 100.0%
+
+  [PASS] support-agent-mcp (examples/ts-agent-eval/agent.eval.mjs, avg=100.0%)
+    ✓ refund-lookup-and-reply — score 100.0%
+    ✓ general-policy-reply — score 100.0%
+```
+
+See [`examples/`](examples/) for runnable TypeScript and Python (`pytest`) demos.
+
 Create `evals/agent.eval.mjs` (or `.ts` on Node `>= 22.6`):
 
 ```js
@@ -213,14 +231,9 @@ Full guides are live at **[evalvcr.mintlify.site](https://evalvcr.mintlify.site)
 
 ---
 
-## Contributing & Sponsorship
+## Contributing
 
-We love first-time contributors! Check out the [5-minute atomic scorer guide](CONTRIBUTING.md) and open `good first issue` specs.
-
-- **Infrastructure & OSS Acknowledgments (Sponsor-Ready):**
-  - Optional PR-branch persistence adapter built for the [Neon Open Source Program](https://neon.com/programs/open-source) (`@evalvcr/storage-neon`).
-  - Multi-arch container image packaged for the [Docker-Sponsored Open Source (DSOS) Program](https://www.docker.com/community/open-source/application/).
-  - Support ongoing maintenance via [GitHub Sponsors](https://github.com/sponsors/evalvcr).
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, the 40–80 line atomic scorer guide, and cross-language TS/Python schema parity rules. Security disclosures follow [SECURITY.md](SECURITY.md), and release history is tracked in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

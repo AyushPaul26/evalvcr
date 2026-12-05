@@ -5,6 +5,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional semver tag (e.g. v0.1.1) to build and push to GHCR and Docker Hub. Leave blank for dry-run."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -20,6 +26,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Resolve push mode and release tags
+        id: mode
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="${REF_NAME#v}"
+            echo "should_push=true" >> "$GITHUB_OUTPUT"
+            echo "semver_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "minor_tag=$(echo "$TAG" | awk -F. '{if (NF>=2) print $1"."$2}')" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=$(echo "$REF_NAME" | grep -q '-' && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="${INPUT_TAG#v}"
+            echo "should_push=true" >> "$GITHUB_OUTPUT"
+            echo "semver_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "minor_tag=$(echo "$TAG" | awk -F. '{if (NF>=2) print $1"."$2}')" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=$(echo "$INPUT_TAG" | grep -q '-' && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_push=false" >> "$GITHUB_OUTPUT"
+            echo "semver_tag=" >> "$GITHUB_OUTPUT"
+            echo "minor_tag=" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
@@ -27,7 +60,7 @@ jobs:
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name == 'push'
+        if: steps.mode.outputs.should_push == 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -48,7 +81,7 @@ jobs:
           fi
 
       - name: Log in to Docker Hub
-        if: github.event_name == 'push' && steps.dockerhub.outputs.enabled == 'true'
+        if: steps.mode.outputs.should_push == 'true' && steps.dockerhub.outputs.enabled == 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -60,21 +93,21 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
+            type=raw,value=${{ steps.mode.outputs.semver_tag }},enable=${{ steps.mode.outputs.semver_tag != '' }}
+            type=raw,value=${{ steps.mode.outputs.minor_tag }},enable=${{ steps.mode.outputs.minor_tag != '' && steps.mode.outputs.is_prerelease == 'false' }}
+            type=raw,value=latest,enable=${{ steps.mode.outputs.should_push == 'true' && steps.mode.outputs.is_prerelease == 'false' }}
             type=sha
 
       - name: Extract Docker metadata (Docker Hub)
         id: meta-dockerhub
-        if: github.event_name == 'push' && steps.dockerhub.outputs.enabled == 'true'
+        if: steps.mode.outputs.should_push == 'true' && steps.dockerhub.outputs.enabled == 'true'
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ vars.DOCKERHUB_IMAGE || 'evalvcr/evalvcr' }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
+            type=raw,value=${{ steps.mode.outputs.semver_tag }},enable=${{ steps.mode.outputs.semver_tag != '' }}
+            type=raw,value=${{ steps.mode.outputs.minor_tag }},enable=${{ steps.mode.outputs.minor_tag != '' && steps.mode.outputs.is_prerelease == 'false' }}
+            type=raw,value=latest,enable=${{ steps.mode.outputs.should_push == 'true' && steps.mode.outputs.is_prerelease == 'false' }}
             type=sha
 
       - name: Build and push image
@@ -82,7 +115,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name == 'push' }}
+          push: ${{ steps.mode.outputs.should_push == 'true' }}
           tags: |
             ${{ steps.meta-ghcr.outputs.tags }}
             ${{ steps.meta-dockerhub.outputs.tags }}

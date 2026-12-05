@@ -11,6 +11,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
 COPY packages/core/package.json packages/core/tsconfig.json packages/core/
 COPY packages/scorers/package.json packages/scorers/tsconfig.json packages/scorers/
 COPY packages/storage-neon/package.json packages/storage-neon/tsconfig.json packages/storage-neon/
+COPY apps/playground/package.json apps/playground/
 
 RUN pnpm install --frozen-lockfile --ignore-scripts
 

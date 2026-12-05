@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   publish-npm:
-    name: Publish npm packages with Provenance
+    name: Publish npm packages (OIDC Provenance)
     runs-on: ubuntu-latest
     environment: npm-release
     steps:
@@ -29,18 +29,32 @@ jobs:
           registry-url: "https://registry.npmjs.org"
           cache: pnpm
 
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: npm install -g npm@latest && npm --version
+
       - name: Install, build, typecheck, and test
         run: |
           pnpm install --frozen-lockfile
           pnpm run ci
 
-      - name: Publish evalvcr, @evalvcr/scorers, and @evalvcr/storage-neon
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish evalvcr, @evalvcr/scorers, and @evalvcr/storage-neon (idempotent OIDC)
+        shell: bash
         run: |
-          pnpm --filter evalvcr publish --access public --provenance --no-git-checks
-          pnpm --filter @evalvcr/scorers publish --access public --provenance --no-git-checks
-          pnpm --filter @evalvcr/storage-neon publish --access public --provenance --no-git-checks
+          set -euo pipefail
+          PACK_DIR="$(mktemp -d)"
+          for pkg_dir in packages/core packages/scorers packages/storage-neon; do
+            NAME="$(node -p "require('./${pkg_dir}/package.json').name")"
+            VERSION="$(node -p "require('./${pkg_dir}/package.json').version")"
+            if npm view "${NAME}@${VERSION}" version >/dev/null 2>&1; then
+              echo "Already published on npm: ${NAME}@${VERSION} — skipping."
+              continue
+            fi
+            rm -rf "${PACK_DIR:?}"/*
+            pnpm --filter "${NAME}" pack --pack-destination "${PACK_DIR}"
+            TARBALL="$(ls "${PACK_DIR}"/*.tgz | head -n 1)"
+            echo "Publishing ${NAME}@${VERSION} from ${TARBALL} via OIDC Trusted Publishing..."
+            npm publish "${TARBALL}" --access public --provenance
+          done
 
   publish-pypi:
     name: Publish Python companion via PyPI Trusted Publishing
@@ -64,3 +78,4 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: python/evalvcr/dist/
+          skip-existing: true

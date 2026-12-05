@@ -10,6 +10,8 @@ Record LLM, Claude Agent SDK, OpenAI, Vercel AI SDK, and MCP (`stdio` + Streamab
 [![Node >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
 [![Python >= 3.10](https://img.shields.io/badge/python-%3E%3D3.10-3776ab.svg)](python/evalvcr/pyproject.toml)
 
+**[Documentation](https://evalvcr.mintlify.site)** · **[Interactive Playground](https://evalvcr.vercel.app)** · **[npm](https://www.npmjs.com/package/evalvcr)** · **[Good First Issues](https://github.com/evalvcr/evalvcr/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**
+
 </div>
 
 ---
@@ -162,7 +164,7 @@ Exit codes: `0` = passed, `1` = evaluation threshold / drift / `--fail-on` failu
 | Atomic Scorers | `@evalvcr/scorers` (`packages/scorers`) | 14 atomic scorers (`exactMatch`, `contains`, `jsonSchema`, `toolCallAccuracy`, `toolCallOrder`, `latencyBudget`, `tokenCostBudget`, `levenshteinSimilarity`, 5 security/integrity guards, cached `llmJudge`) |
 | Neon Adapter | `@evalvcr/storage-neon` (`packages/storage-neon`) | Optional Neon Postgres PR-branch history storage (`NEON_SCHEMA_SQL`, `NeonStorageAdapter`, `createHttpSqlExecutor`, `resolveBranchContext`) |
 | Python SDK | `evalvcr` (`python/evalvcr`) | Pure-Python stdlib VCR engine, scorers, CLI, and `pytest11` plugin |
-| Playground | `@evalvcr/playground` (`apps/playground`) | Zero-backend static web viewer for cassettes, reports, trace diffs, findings, Markdown PR summaries, and SVG badges |
+| Playground | `@evalvcr/playground` (`apps/playground`) | Interactive client-side trace waterfall, drift diff, security findings, Markdown PR summary, and SVG badge inspector ([Live](https://evalvcr.vercel.app)) |
 | GitHub Action | `action.yml` (`action/`) | Composite action writing Step Summary, SARIF 2.1.0, outputs, and opt-in sticky PR comments |
 | Container | `Dockerfile` | Multi-stage `node:22-alpine` non-root CLI image |
 
@@ -197,7 +199,7 @@ jobs:
 
 ## Documentation
 
-Full Mintlify-ready guides live under [`docs/`](docs/):
+Full guides are live at **[evalvcr.mintlify.site](https://evalvcr.mintlify.site)** and mirrored under [`docs/`](docs/):
 
 - [Introduction](docs/index.mdx)
 - [Quickstart](docs/quickstart.mdx)

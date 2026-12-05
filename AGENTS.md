@@ -7,7 +7,7 @@ Project-level instructions for AI coding agents working on `evalvcr`.
 `evalvcr` is a 100% non-commercial, MIT-licensed, local-first AI-agent and MCP
 evaluation and deterministic VCR cassette testing suite across TypeScript
 (`packages/core`, `packages/scorers`, `packages/storage-neon`), Python
-(`python/evalvcr`), a static `$0` Vercel Playground (`apps/playground`), a
+(`python/evalvcr`), an interactive client-side Playground (`apps/playground`), a
 composite GitHub Action (`action.yml` + `action/`), and Docker (`Dockerfile`).
 
 Do not add SaaS paywalls, telemetry, mandatory cloud backends, or external

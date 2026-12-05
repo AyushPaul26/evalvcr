@@ -1,7 +1,8 @@
 // apps/playground/src/viewer.ts
-// language: TypeScript | runtime: Browser SPA (ES2022) | interactive evalvcr Playground controller
+// language: TypeScript | runtime: Browser SPA (ES2022) | Geist/Linear split-pane evalvcr Playground
 
 import { buildBadgeSpecFromArtifact, generateSvgBadge } from "./badge";
+import { escapeHtml, highlightJson, highlightRedactedText } from "./highlight";
 import { generateMarkdownSummary } from "./markdown";
 import { SAMPLE_PRESETS, type SampleId } from "./samples";
 import {
@@ -20,30 +21,47 @@ import type {
   TimelineEntry,
 } from "./types";
 
+export { escapeHtml };
+
 type ActiveTab = "timeline" | "diff" | "findings" | "export";
+type SpanFilter = "all" | "llm" | "mcp" | "tool" | "eval" | "error";
 
 interface PlaygroundState {
   theme: "dark" | "light";
   activeSampleId: SampleId | "custom";
   activeTab: ActiveTab;
+  loaderOpen: boolean;
   artifact: LoadedArtifact;
   rawInput: string;
   actualCassetteInput: string;
   customActualCassette: CassetteV1 | null;
   validationErrors: string[];
   findingFilter: "all" | FindingSeverity;
+  spanFilter: SpanFilter;
+  spanQuery: string;
+  selectedEntryId: string | null;
   badgeLabel: string;
   copyStatus: string;
 }
 
-export function escapeHtml(value: unknown): string {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+const ICONS = {
+  logo: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8.5" cy="12" r="2.2"/><circle cx="15.5" cy="12" r="2.2"/><line x1="10.7" y1="12" x2="13.3" y2="12"/></svg>`,
+  lock: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+  upload: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+  book: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+  github: `<svg class="icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.73 0 0 .84-.28 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/></svg>`,
+  sun: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
+  moon: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
+  search: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+  copy: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  download: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  layers: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
+  diff: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>`,
+  shield: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+  share: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`,
+  close: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+  check: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+};
 
 function formatJson(value: unknown): string {
   try {
@@ -86,92 +104,257 @@ function collectReportFindings(report: ReportV1): SecurityFindingV1[] {
   return collected;
 }
 
-function renderTimelineSection(artifact: LoadedArtifact): string {
-  let summary: {
-    entries: TimelineEntry[];
-    totalDurationMs: number;
-    totalTokens: number;
-    totalCostUsd: number;
-  };
-
+function getTimelineSummary(artifact: LoadedArtifact) {
   if (artifact.kind === "report") {
-    summary = buildTimelineFromReport(artifact.report);
-  } else if (artifact.kind === "cassette") {
-    summary = buildTimelineFromCassette(artifact.cassette);
-  } else {
-    summary = buildTimelineFromCassette(artifact.actual);
+    return buildTimelineFromReport(artifact.report);
   }
+  if (artifact.kind === "cassette") {
+    return buildTimelineFromCassette(artifact.cassette);
+  }
+  return buildTimelineFromCassette(artifact.actual);
+}
 
+function filterEntries(
+  entries: TimelineEntry[],
+  filter: SpanFilter,
+  query: string
+): TimelineEntry[] {
+  const q = query.trim().toLowerCase();
+  return entries.filter((entry) => {
+    if (filter === "error" && entry.status !== "error") {
+      return false;
+    }
+    if (
+      filter !== "all" &&
+      filter !== "error" &&
+      entry.kind !== filter
+    ) {
+      return false;
+    }
+    if (!q) {
+      return true;
+    }
+    return (
+      entry.label.toLowerCase().includes(q) ||
+      entry.sublabel.toLowerCase().includes(q) ||
+      entry.kind.toLowerCase().includes(q) ||
+      entry.id.toLowerCase().includes(q)
+    );
+  });
+}
+
+function sampleDotClass(id: SampleId): string {
+  if (id === "report-passing") return "dot-ok";
+  if (id === "report-findings") return "dot-err";
+  if (id === "cassette-mcp") return "dot-mcp";
+  return "dot-warn";
+}
+
+function sampleShortTag(id: SampleId): string {
+  if (id === "report-findings") return "report.v1";
+  if (id === "report-passing") return "report.v1";
+  if (id === "cassette-mcp") return "cassette.v1";
+  return "drift.v1";
+}
+
+function renderTreeGuides(depth: number): string {
+  if (depth <= 0) return "";
+  let html = `<span class="tree-indent">`;
+  for (let i = 0; i < depth; i++) {
+    const isLast = i === depth - 1;
+    html += `<span class="tree-guide ${isLast ? "tree-guide-last" : ""}"></span>`;
+  }
+  html += `</span>`;
+  return html;
+}
+
+function renderTimelineSection(state: PlaygroundState): string {
+  const summary = getTimelineSummary(state.artifact);
   if (summary.entries.length === 0) {
     return `<div class="empty-state">No trace spans or interactions recorded in this artifact.</div>`;
   }
 
-  const rows = summary.entries
-    .map((entry) => {
-      const leftPct = Math.min(
-        96,
-        Math.max(0, (entry.startMs / summary.totalDurationMs) * 100)
-      );
-      const widthPct = Math.min(
-        100 - leftPct,
-        Math.max(2, (entry.durationMs / summary.totalDurationMs) * 100)
-      );
-      const barColor =
-        entry.status === "error"
-          ? "var(--err)"
-          : entry.kind === "mcp"
-            ? "var(--mcp)"
-            : entry.kind === "llm"
-              ? "var(--llm)"
-              : entry.kind === "tool"
-                ? "var(--tool)"
-                : "var(--eval)";
-      const indentPx = entry.depth * 14;
-      const tokensLabel =
-        typeof entry.tokens === "number" ? `${entry.tokens} tok` : "";
-      const costLabel =
-        typeof entry.costUsd === "number" ? `$${entry.costUsd.toFixed(4)}` : "";
-      const scrubbedLabel =
-        entry.scrubbedCount && entry.scrubbedCount > 0
-          ? `<span class="status-badge status-info">${entry.scrubbedCount} scrubbed</span>`
-          : "";
+  const visible = filterEntries(
+    summary.entries,
+    state.spanFilter,
+    state.spanQuery
+  );
 
-      return `
-        <div class="timeline-row" style="margin-left:${indentPx}px">
-          <div class="timeline-top">
-            <div class="timeline-meta">
-              <span class="kind-chip kind-${escapeHtml(entry.kind)}">${escapeHtml(entry.kind)}</span>
-              <div>
-                <div class="timeline-label">${escapeHtml(entry.label)}</div>
-                <div class="timeline-sub">${escapeHtml(entry.sublabel)}</div>
-              </div>
-            </div>
-            <div class="waterfall-track" title="start=${Math.round(entry.startMs)}ms, duration=${Math.round(entry.durationMs)}ms">
-              <div class="waterfall-bar" style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%;background:${barColor}"></div>
-            </div>
-            <div class="timeline-stats">
-              ${scrubbedLabel}
-              <span>${Math.round(entry.durationMs)} ms</span>
-              ${tokensLabel ? `<span>${escapeHtml(tokensLabel)}</span>` : ""}
-              ${costLabel ? `<span>${escapeHtml(costLabel)}</span>` : ""}
-              <span class="status-badge ${entry.status === "ok" ? "status-ok" : "status-err"}">${escapeHtml(entry.status)}</span>
-            </div>
-          </div>
-          <details class="detail-toggle">
-            <summary>Inspect payload &amp; attributes</summary>
-            <pre class="code-block"><code>${escapeHtml(formatJson(entry.detail))}</code></pre>
-          </details>
-        </div>
-      `;
-    })
+  let selected = visible.find((e) => e.id === state.selectedEntryId) ?? null;
+  if (!selected && visible.length > 0) {
+    selected = visible.find((e) => e.status === "error") ?? visible[0];
+  }
+
+  const countBy = (fn: (e: TimelineEntry) => boolean) =>
+    summary.entries.filter(fn).length;
+
+  const filterSpecs: Array<{ id: SpanFilter; label: string; count: number }> = [
+    { id: "all", label: "All", count: summary.entries.length },
+    { id: "llm", label: "LLM", count: countBy((e) => e.kind === "llm") },
+    { id: "mcp", label: "MCP", count: countBy((e) => e.kind === "mcp") },
+    { id: "tool", label: "Tool", count: countBy((e) => e.kind === "tool") },
+    { id: "eval", label: "Eval", count: countBy((e) => e.kind === "eval") },
+    {
+      id: "error",
+      label: "Errors",
+      count: countBy((e) => e.status === "error"),
+    },
+  ];
+
+  const filterButtons = filterSpecs
+    .filter((spec) => spec.id === "all" || spec.count > 0)
+    .map(
+      (spec) => `
+      <button
+        type="button"
+        class="filter-pill ${state.spanFilter === spec.id ? "active" : ""}"
+        data-span-filter="${spec.id}"
+      >
+        ${escapeHtml(spec.label)} <span class="mono">${spec.count}</span>
+      </button>
+    `
+    )
     .join("");
 
+  const totalMs = Math.max(1, summary.totalDurationMs);
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map(
+    (ratio) => `${Math.round(totalMs * ratio)}ms`
+  );
+
+  const rowsHtml =
+    visible.length === 0
+      ? `<div class="empty-state">No spans match your current filter.</div>`
+      : visible
+          .map((entry) => {
+            const leftPct = Math.min(
+              95,
+              Math.max(0, (entry.startMs / totalMs) * 100)
+            );
+            const widthPct = Math.min(
+              100 - leftPct,
+              Math.max(2.5, (entry.durationMs / totalMs) * 100)
+            );
+            const barColor =
+              entry.status === "error"
+                ? "var(--err)"
+                : entry.kind === "llm"
+                  ? "var(--kind-llm)"
+                  : entry.kind === "mcp"
+                    ? "var(--kind-mcp)"
+                    : entry.kind === "tool"
+                      ? "var(--kind-tool)"
+                      : entry.kind === "eval"
+                        ? "var(--kind-eval)"
+                        : "var(--kind-http)";
+            const isSelected = selected?.id === entry.id;
+            const rowClasses = [
+              "wf-row",
+              isSelected ? "selected" : "",
+              entry.status === "error" ? "is-error" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+
+            return `
+              <button type="button" class="${rowClasses}" data-entry-id="${escapeHtml(entry.id)}">
+                <span class="wf-tree-cell">
+                  ${renderTreeGuides(entry.depth)}
+                  <span class="kind-chip kind-${escapeHtml(entry.kind)}">${escapeHtml(entry.kind)}</span>
+                  <span class="wf-titles">
+                    <span class="wf-label">${escapeHtml(entry.label)}</span>
+                    <span class="wf-sub">${escapeHtml(entry.sublabel)}</span>
+                  </span>
+                </span>
+                <span class="wf-track" title="start ${Math.round(entry.startMs)}ms · duration ${Math.round(entry.durationMs)}ms">
+                  <span class="wf-bar" style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%;background:${barColor}"></span>
+                </span>
+                <span class="wf-duration ${entry.status === "error" ? "wf-duration-err" : ""}">
+                  ${Math.round(entry.durationMs)} ms
+                </span>
+              </button>
+            `;
+          })
+          .join("");
+
+  const inspectorHtml = selected
+    ? `
+      <div class="inspector-head">
+        <div class="inspector-title-row">
+          <div class="inspector-title-group">
+            <span class="kind-chip kind-${escapeHtml(selected.kind)}">${escapeHtml(selected.kind)}</span>
+            <h3 class="inspector-title" title="${escapeHtml(selected.label)}">${escapeHtml(selected.label)}</h3>
+          </div>
+          <span class="status-badge ${selected.status === "ok" ? "status-ok" : "status-err"}">${escapeHtml(selected.status)}</span>
+        </div>
+        <div class="inspector-sub">${escapeHtml(selected.sublabel)}</div>
+      </div>
+
+      <div class="inspector-metrics">
+        <div class="metric-mini">
+          <div class="metric-mini-label">Offset</div>
+          <div class="metric-mini-val">+${Math.round(selected.startMs)} ms</div>
+        </div>
+        <div class="metric-mini">
+          <div class="metric-mini-label">Duration</div>
+          <div class="metric-mini-val">${Math.round(selected.durationMs)} ms</div>
+        </div>
+        <div class="metric-mini">
+          <div class="metric-mini-label">Tokens</div>
+          <div class="metric-mini-val">${typeof selected.tokens === "number" ? selected.tokens.toLocaleString("en-US") : "—"}</div>
+        </div>
+        <div class="metric-mini">
+          <div class="metric-mini-label">Scrubbed</div>
+          <div class="metric-mini-val">${selected.scrubbedCount ? `${selected.scrubbedCount} field(s)` : "0"}</div>
+        </div>
+      </div>
+
+      <div class="inspector-body">
+        <div class="inspector-bar">
+          <span class="section-hint">Span Payload &amp; Attributes</span>
+          <button type="button" class="btn btn-xs" data-action="copy-span-json">
+            ${ICONS.copy} Copy JSON
+          </button>
+        </div>
+        <pre class="code-block"><code>${highlightJson(selected.detail)}</code></pre>
+      </div>
+    `
+    : `<div class="empty-state">Select a span on the left to inspect its payload and attributes.</div>`;
+
   return `
-    <div class="panel-header">
-      <h3 class="panel-title">Tool-Call &amp; Span Waterfall</h3>
-      <span class="panel-hint">${summary.entries.length} spans · ${Math.round(summary.totalDurationMs)} ms · ${summary.totalTokens.toLocaleString("en-US")} tokens · $${summary.totalCostUsd.toFixed(4)}</span>
+    <div class="waterfall-toolbar">
+      <div class="search-box">
+        ${ICONS.search}
+        <input
+          id="span-search-input"
+          class="search-input"
+          type="text"
+          placeholder="Filter spans, tools, models..."
+          aria-label="Filter spans"
+          value="${escapeHtml(state.spanQuery)}"
+        />
+        <span class="kbd search-kbd">/</span>
+      </div>
+      <div class="filter-pills">${filterButtons}</div>
     </div>
-    <div class="timeline-list">${rows}</div>
+
+    <div class="split-pane">
+      <div class="waterfall-pane">
+        <div class="ruler-row">
+          <span>Span / Operation (${visible.length}/${summary.entries.length})</span>
+          <span class="ruler-axis">
+            ${ticks.map((t) => `<span>${t}</span>`).join("")}
+          </span>
+          <span class="ruler-right">Duration</span>
+        </div>
+        <div class="waterfall-rows" role="listbox" aria-label="Trace spans">
+          ${rowsHtml}
+        </div>
+      </div>
+
+      <aside class="inspector-pane" aria-label="Selected Span Inspector">
+        ${inspectorHtml}
+      </aside>
+    </div>
   `;
 }
 
@@ -182,8 +365,8 @@ function renderDriftRows(
 ): string {
   const drift = computeCassetteDrift(expected, actual);
   const statusPill = drift.hasDrift
-    ? `<span class="status-badge status-err">DRIFT DETECTED (${drift.driftedCount} drifted · ${drift.missingCount} missing · ${drift.extraCount} extra)</span>`
-    : `<span class="status-badge status-ok">STRICT MATCH (${drift.matchedCount} interactions)</span>`;
+    ? `<span class="status-badge status-err">DRIFT DETECTED · ${drift.driftedCount} drifted · ${drift.missingCount} missing · ${drift.extraCount} extra</span>`
+    : `<span class="status-badge status-ok">STRICT MATCH · ${drift.matchedCount} interactions</span>`;
 
   const cards = drift.entries
     .map((entry) => {
@@ -193,15 +376,16 @@ function renderDriftRows(
           : entry.status === "drifted"
             ? "status-err"
             : "status-warn";
-      const diffTable =
+
+      const body =
         entry.diffs.length > 0
           ? `
             <table class="diff-table">
               <thead>
                 <tr>
-                  <th>Field Path</th>
-                  <th>Expected</th>
-                  <th>Actual</th>
+                  <th style="width:24%">Field Path</th>
+                  <th style="width:38%">Expected (Baseline)</th>
+                  <th style="width:38%">Actual (Replay)</th>
                 </tr>
               </thead>
               <tbody>
@@ -210,8 +394,8 @@ function renderDriftRows(
                     (d) => `
                   <tr>
                     <td><code>${escapeHtml(d.path)}</code></td>
-                    <td class="cell-expected"><code>${escapeHtml(formatJson(d.expected))}</code></td>
-                    <td class="cell-actual"><code>${escapeHtml(formatJson(d.actual))}</code></td>
+                    <td class="cell-expected"><span class="diff-sign diff-sign-del">−</span><code>${highlightJson(d.expected)}</code></td>
+                    <td class="cell-actual"><span class="diff-sign diff-sign-add">+</span><code>${highlightJson(d.actual)}</code></td>
                   </tr>
                 `
                   )
@@ -219,28 +403,32 @@ function renderDriftRows(
               </tbody>
             </table>
           `
-          : `<div class="panel-hint">Exact SHA-256 fingerprint match: <code>${escapeHtml(entry.expectedFingerprint ?? "")}</code></div>`;
+          : `
+            <div class="diff-body">
+              <span class="fp-chip">SHA-256 ${escapeHtml(entry.expectedFingerprint ?? "")}</span>
+            </div>
+          `;
 
       return `
         <div class="diff-card">
           <div class="diff-header">
             <div>
-              <strong>seq #${entry.seq}</strong>
-              <span class="panel-hint"> · ${escapeHtml(entry.actualKind ?? entry.expectedKind ?? "")} · <code>${escapeHtml(entry.actualTarget ?? entry.expectedTarget ?? "")}</code></span>
+              <strong class="mono">seq #${entry.seq}</strong>
+              <span class="section-hint"> · ${escapeHtml(entry.actualKind ?? entry.expectedKind ?? "")} · <code>${escapeHtml(entry.actualTarget ?? entry.expectedTarget ?? "")}</code></span>
             </div>
             <span class="status-badge ${badgeClass}">${escapeHtml(entry.status)}</span>
           </div>
-          ${diffTable}
+          ${body}
         </div>
       `;
     })
     .join("");
 
   return `
-    <div class="panel-header">
+    <div class="section-head">
       <div>
-        <h3 class="panel-title">${escapeHtml(title)}</h3>
-        <div class="panel-hint">Comparing expected (${escapeHtml(expected.runtime.language)}) vs actual (${escapeHtml(actual.runtime.language)})</div>
+        <h3 class="section-title">${escapeHtml(title)}</h3>
+        <div class="section-hint">Canonical JCS SHA-256 comparison · expected (${escapeHtml(expected.runtime.language)}) vs actual (${escapeHtml(actual.runtime.language)})</div>
       </div>
       ${statusPill}
     </div>
@@ -251,37 +439,38 @@ function renderDriftRows(
 function renderDiffSection(state: PlaygroundState): string {
   const { artifact } = state;
   if (artifact.kind === "drift-pair") {
-    return renderDriftRows(
+    return `<div class="tab-content">${renderDriftRows(
       artifact.expected,
       artifact.actual,
       `Strict Replay Drift: ${artifact.name}`
-    );
+    )}</div>`;
   }
 
   if (artifact.kind === "cassette") {
     const compareBlock = `
       <div class="diff-card">
-        <div class="panel-header">
+        <div class="diff-header">
           <div>
-            <h3 class="panel-title">Compare Against Actual Cassette v1 JSON</h3>
-            <div class="panel-hint">Paste another Cassette v1 JSON below to compute strict sequence, fingerprint, and field-level drift against <code>${escapeHtml(artifact.cassette.name)}</code>.</div>
+            <strong>Compare Against Actual Cassette v1 JSON</strong>
+            <div class="section-hint">Paste another Cassette v1 payload to compute strict sequence, SHA-256 fingerprint, and field-level drift against <code>${escapeHtml(artifact.cassette.name)}</code>.</div>
           </div>
           <div class="btn-group">
-            <button type="button" class="btn btn-primary" data-action="compare-cassette">Compute Drift</button>
-            <button type="button" class="btn" data-action="clear-compare">Reset</button>
+            <button type="button" class="btn btn-primary btn-xs" data-action="compare-cassette">Compute Drift</button>
+            <button type="button" class="btn btn-xs" data-action="clear-compare">Reset</button>
           </div>
         </div>
-        <textarea id="actual-cassette-input" class="mono-input" placeholder="Paste actual evalvcr.cassette.v1 JSON here..."></textarea>
+        <div class="diff-body">
+          <textarea id="actual-cassette-input" class="mono-input" placeholder="Paste actual evalvcr.cassette.v1 JSON here..."></textarea>
+        </div>
       </div>
     `;
     const actual = state.customActualCassette ?? artifact.cassette;
     const label = state.customActualCassette
       ? `Cassette Drift (${artifact.cassette.name} vs ${actual.name})`
-      : `Self-Check (${artifact.cassette.name} vs Self)`;
-    return `${compareBlock}${renderDriftRows(artifact.cassette, actual, label)}`;
+      : `Baseline Self-Check (${artifact.cassette.name})`;
+    return `<div class="tab-content">${compareBlock}${renderDriftRows(artifact.cassette, actual, label)}</div>`;
   }
 
-  // Report: show Expected vs Actual diffs per case
   const caseCards: string[] = [];
   for (const suite of artifact.report.suites) {
     for (const c of suite.cases) {
@@ -291,13 +480,13 @@ function renderDiffSection(state: PlaygroundState): string {
           : [];
       const diffMarkup =
         c.expected === undefined
-          ? `<div class="panel-hint">No <code>expected</code> baseline attached to this case.</div>`
+          ? `<div class="diff-body"><span class="section-hint">No <code>expected</code> baseline attached to this case.</span></div>`
           : diffs.length === 0
-            ? `<div class="status-badge status-ok">Exact structural match with expected</div>`
+            ? `<div class="diff-body"><span class="status-badge status-ok">Exact structural match with expected</span></div>`
             : `
               <table class="diff-table">
                 <thead>
-                  <tr><th>Path</th><th>Expected</th><th>Actual</th></tr>
+                  <tr><th style="width:24%">Path</th><th style="width:38%">Expected</th><th style="width:38%">Actual</th></tr>
                 </thead>
                 <tbody>
                   ${diffs
@@ -305,8 +494,8 @@ function renderDiffSection(state: PlaygroundState): string {
                       (d) => `
                     <tr>
                       <td><code>${escapeHtml(d.path)}</code></td>
-                      <td class="cell-expected"><code>${escapeHtml(formatJson(d.expected))}</code></td>
-                      <td class="cell-actual"><code>${escapeHtml(formatJson(d.actual))}</code></td>
+                      <td class="cell-expected"><span class="diff-sign diff-sign-del">−</span><code>${highlightJson(d.expected)}</code></td>
+                      <td class="cell-actual"><span class="diff-sign diff-sign-add">+</span><code>${highlightJson(d.actual)}</code></td>
                     </tr>
                   `
                     )
@@ -320,9 +509,9 @@ function renderDiffSection(state: PlaygroundState): string {
           <div class="diff-header">
             <div>
               <strong>${escapeHtml(suite.name)} / ${escapeHtml(c.name)}</strong>
-              ${c.cassettePath ? `<div class="panel-hint">Cassette: <code>${escapeHtml(c.cassettePath)}</code></div>` : ""}
+              ${c.cassettePath ? `<div class="section-hint">Cassette: <code>${escapeHtml(c.cassettePath)}</code></div>` : ""}
             </div>
-            <span class="status-badge ${c.passed ? "status-ok" : "status-err"}">${c.passed ? "PASS" : "FAIL"} (${(c.averageScore * 100).toFixed(1)}%)</span>
+            <span class="status-badge ${c.passed ? "status-ok" : "status-err"}">${c.passed ? "PASS" : "FAIL"} ${(c.averageScore * 100).toFixed(1)}%</span>
           </div>
           ${diffMarkup}
         </div>
@@ -331,11 +520,15 @@ function renderDiffSection(state: PlaygroundState): string {
   }
 
   return `
-    <div class="panel-header">
-      <h3 class="panel-title">Case Expected vs Actual Diffs</h3>
-      <span class="panel-hint">Inspecting structural diffs across ${artifact.report.summary.casesTotal} case(s). Load the Strict Replay Drift Pair sample for wire-level cassette drift.</span>
+    <div class="tab-content">
+      <div class="section-head">
+        <div>
+          <h3 class="section-title">Case Expected vs Actual Diffs</h3>
+          <div class="section-hint">Structural diffs across ${artifact.report.summary.casesTotal} case(s). Switch to Strict Drift sample above for wire-level cassette diffs.</div>
+        </div>
+      </div>
+      ${caseCards.join("") || '<div class="empty-state">No cases in report.</div>'}
     </div>
-    ${caseCards.join("") || '<div class="empty-state">No cases in report.</div>'}
   `;
 }
 
@@ -355,8 +548,7 @@ function renderFindingsSection(state: PlaygroundState): string {
           sev === "all"
             ? allFindings.length
             : allFindings.filter((f) => f.severity === sev).length;
-        const activeClass = findingFilter === sev ? "btn-primary" : "";
-        return `<button type="button" class="btn ${activeClass}" data-finding-filter="${sev}">${escapeHtml(sev.toUpperCase())} (${count})</button>`;
+        return `<button type="button" class="filter-pill ${findingFilter === sev ? "active" : ""}" data-finding-filter="${sev}">${escapeHtml(sev.toUpperCase())} <span class="mono">${count}</span></button>`;
       })
       .join("");
 
@@ -369,7 +561,7 @@ function renderFindingsSection(state: PlaygroundState): string {
                 .filter(Boolean)
                 .join(" · ");
               return `
-                <div class="finding-card">
+                <div class="finding-card sev-border-${escapeHtml(f.severity)}">
                   <div class="finding-top">
                     <span class="status-badge sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</span>
                     <span class="finding-rule">${escapeHtml(f.ruleId)}</span>
@@ -378,7 +570,7 @@ function renderFindingsSection(state: PlaygroundState): string {
                   <p class="finding-msg">${escapeHtml(f.message)}</p>
                   ${
                     f.evidence
-                      ? `<pre class="code-block"><code>Evidence (scrubbed): ${escapeHtml(f.evidence)}</code></pre>`
+                      ? `<pre class="code-block"><code>${highlightRedactedText(`Evidence (scrubbed): ${f.evidence}`)}</code></pre>`
                       : ""
                   }
                   <div class="remediation-box"><strong>Remediation:</strong> ${escapeHtml(f.remediation)}</div>
@@ -388,16 +580,19 @@ function renderFindingsSection(state: PlaygroundState): string {
             .join("");
 
     return `
-      <div class="panel-header">
-        <h3 class="panel-title">Security &amp; Integrity Findings</h3>
-        <span class="panel-hint">All evidence values are scrubbed before storage/rendering.</span>
+      <div class="tab-content">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">Security &amp; Integrity Findings (SARIF 2.1.0 Compatible)</h3>
+            <div class="section-hint">All evidence snippets are scrubbed before persistence and rendering.</div>
+          </div>
+          <div class="filter-pills">${filterBtns}</div>
+        </div>
+        ${cards}
       </div>
-      <div class="filter-row">${filterBtns}</div>
-      ${cards}
     `;
   }
 
-  // Cassette or Drift Pair: summarize scrubbing rules & redacted fields
   const cassettes =
     artifact.kind === "cassette"
       ? [artifact.cassette]
@@ -409,11 +604,11 @@ function renderFindingsSection(state: PlaygroundState): string {
         (item) => (item.scrubbedFields?.length ?? 0) > 0
       );
       return `
-        <div class="finding-card">
+        <div class="finding-card sev-border-info">
           <div class="finding-top">
             <span class="status-badge status-info">SCRUBBING ${c.scrubbing.enabled ? "ENABLED" : "DISABLED"}</span>
             <span class="finding-rule">${escapeHtml(c.name)}</span>
-            <span class="finding-loc">${c.scrubbing.redactedCount} secret/PII redaction(s)</span>
+            <span class="finding-loc">${c.scrubbing.redactedCount} redaction(s)</span>
           </div>
           <p class="finding-msg">Rules applied: <code>${escapeHtml(c.scrubbing.rulesApplied.join(", ") || "none")}</code></p>
           ${
@@ -426,7 +621,7 @@ function renderFindingsSection(state: PlaygroundState): string {
                     )
                     .join("\n")
                 )}</code></pre>`
-              : `<div class="panel-hint">No fields required redaction in this cassette.</div>`
+              : `<div class="section-hint">No fields required redaction in this cassette.</div>`
           }
         </div>
       `;
@@ -434,11 +629,15 @@ function renderFindingsSection(state: PlaygroundState): string {
     .join("");
 
   return `
-    <div class="panel-header">
-      <h3 class="panel-title">Cassette Secret &amp; PII Scrubbing Audit</h3>
-      <span class="panel-hint">Load a Report v1 payload to inspect scorer security findings (<code>evalvcr/secret-leak</code>, <code>evalvcr/prompt-injection</code>, etc.).</span>
+    <div class="tab-content">
+      <div class="section-head">
+        <div>
+          <h3 class="section-title">Pre-Disk Secret &amp; PII Scrubbing Audit</h3>
+          <div class="section-hint">Switch to a Report v1 sample to inspect scorer security guards (<code>evalvcr/secret-leak</code>, <code>evalvcr/prompt-injection</code>, etc.).</div>
+        </div>
+      </div>
+      ${scrubbedCards}
     </div>
-    ${scrubbedCards}
   `;
 }
 
@@ -451,28 +650,39 @@ function renderExportSection(state: PlaygroundState): string {
   const svgDataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
   return `
-    <div class="export-grid">
-      <div>
-        <div class="panel-header">
-          <h3 class="panel-title">Markdown PR Summary</h3>
-          <button type="button" class="btn btn-primary" data-action="copy-markdown">Copy Markdown</button>
-        </div>
-        <textarea id="pr-markdown-output" class="mono-input" readonly rows="14"></textarea>
-      </div>
-      <div>
-        <div class="panel-header">
-          <h3 class="panel-title">Dynamic SVG Status Badge</h3>
-          <div class="btn-group">
-            <button type="button" class="btn" data-action="copy-svg">Copy SVG</button>
-            <button type="button" class="btn btn-primary" data-action="download-svg">Download .svg</button>
+    <div class="tab-content">
+      <div class="export-grid">
+        <div class="studio-card">
+          <div class="section-head">
+            <div>
+              <h3 class="section-title">Markdown PR Summary</h3>
+              <div class="section-hint">Ready for GitHub Pull Request comments or Job Summaries</div>
+            </div>
+            <button type="button" class="btn btn-primary btn-xs" data-action="copy-markdown">
+              ${ICONS.copy} Copy Markdown
+            </button>
           </div>
+          <textarea id="pr-markdown-output" class="mono-input" readonly rows="15"></textarea>
         </div>
-        <label class="panel-hint" for="badge-label-input">Badge Label</label>
-        <input id="badge-label-input" class="label-input" type="text" value="${escapeHtml(state.badgeLabel)}" maxlength="36" />
-        <div class="badge-preview-box">
-          <img src="${svgDataUri}" alt="${escapeHtml(badgeSpec.label)}: ${escapeHtml(badgeSpec.message)}" />
+
+        <div class="studio-card">
+          <div class="section-head">
+            <div>
+              <h3 class="section-title">SVG Status Badge</h3>
+              <div class="section-hint">Self-contained vector badge generated locally</div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs" data-action="copy-svg">${ICONS.copy} Copy SVG</button>
+              <button type="button" class="btn btn-primary btn-xs" data-action="download-svg">${ICONS.download} Download .svg</button>
+            </div>
+          </div>
+          <label class="section-hint" for="badge-label-input">Badge Label</label>
+          <input id="badge-label-input" class="label-input" type="text" value="${escapeHtml(state.badgeLabel)}" maxlength="36" />
+          <div class="badge-canvas">
+            <img src="${svgDataUri}" alt="${escapeHtml(badgeSpec.label)}: ${escapeHtml(badgeSpec.message)}" />
+          </div>
+          <pre class="code-block"><code id="svg-raw-output">${escapeHtml(svg)}</code></pre>
         </div>
-        <pre class="code-block"><code id="svg-raw-output">${escapeHtml(svg)}</code></pre>
       </div>
     </div>
   `;
@@ -481,41 +691,40 @@ function renderExportSection(state: PlaygroundState): string {
 function renderKpis(artifact: LoadedArtifact): string {
   if (artifact.kind === "report") {
     const r = artifact.report;
-    const statusClass =
-      r.status === "passed" ? "status-ok" : "status-err";
+    const ok = r.status === "passed";
     return `
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-label">Run Status</div>
-          <div class="kpi-value"><span class="status-badge ${statusClass}">${escapeHtml(r.status)}</span></div>
-          <div class="kpi-sub">exitCode=${r.exitCode} · mode=${escapeHtml(r.mode)}</div>
+      <section class="kpi-strip" aria-label="Run Telemetry">
+        <div class="kpi-cell">
+          <div class="kpi-label">Status <span class="dot ${ok ? "dot-ok" : "dot-err"}"></span></div>
+          <div class="kpi-value"><span class="status-badge ${ok ? "status-ok" : "status-err"}">${escapeHtml(r.status)}</span></div>
+          <div class="kpi-sub">mode=${escapeHtml(r.mode)} · exit=${r.exitCode}</div>
         </div>
-        <div class="kpi-card">
+        <div class="kpi-cell">
           <div class="kpi-label">Avg Score</div>
           <div class="kpi-value">${(r.summary.averageScore * 100).toFixed(1)}%</div>
           <div class="kpi-sub">Threshold ${(r.threshold * 100).toFixed(0)}%</div>
         </div>
-        <div class="kpi-card">
+        <div class="kpi-cell">
           <div class="kpi-label">Cases Passed</div>
           <div class="kpi-value">${r.summary.casesPassed}/${r.summary.casesTotal}</div>
           <div class="kpi-sub">${(r.summary.passRate * 100).toFixed(1)}% pass rate</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Duration</div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Latency</div>
           <div class="kpi-value">${Math.round(r.summary.totalDurationMs)} ms</div>
           <div class="kpi-sub">${escapeHtml(r.runtime.language)} ${escapeHtml(r.runtime.version)}</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Tokens &amp; Cost</div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Tokens</div>
           <div class="kpi-value">${r.summary.totalTokens.toLocaleString("en-US")}</div>
-          <div class="kpi-sub">$${r.summary.totalCostUsd.toFixed(4)} USD</div>
+          <div class="kpi-sub">Est. $${r.summary.totalCostUsd.toFixed(4)}</div>
         </div>
-        <div class="kpi-card">
+        <div class="kpi-cell">
           <div class="kpi-label">Findings</div>
           <div class="kpi-value">${r.summary.findingsCount}</div>
           <div class="kpi-sub">${r.summary.findingsBySeverity.error} err · ${r.summary.findingsBySeverity.warning} warn</div>
         </div>
-      </div>
+      </section>
     `;
   }
 
@@ -523,75 +732,75 @@ function renderKpis(artifact: LoadedArtifact): string {
     const c = artifact.cassette;
     const stats = buildTimelineFromCassette(c);
     return `
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-label">Artifact</div>
+      <section class="kpi-strip" aria-label="Cassette Telemetry">
+        <div class="kpi-cell">
+          <div class="kpi-label">Artifact <span class="dot dot-mcp"></span></div>
           <div class="kpi-value"><span class="status-badge status-info">CASSETTE v1</span></div>
           <div class="kpi-sub">${escapeHtml(c.name)}</div>
         </div>
-        <div class="kpi-card">
+        <div class="kpi-cell">
           <div class="kpi-label">Interactions</div>
           <div class="kpi-value">${c.interactions.length}</div>
           <div class="kpi-sub">${escapeHtml(c.runtime.language)} ${escapeHtml(c.runtime.sdkVersion)}</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Scrubbed</div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Redacted</div>
           <div class="kpi-value">${c.scrubbing.redactedCount}</div>
           <div class="kpi-sub">${escapeHtml(c.scrubbing.rulesApplied.join(", ") || "none")}</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Duration</div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Latency</div>
           <div class="kpi-value">${Math.round(stats.totalDurationMs)} ms</div>
-          <div class="kpi-sub">Total recorded latency</div>
+          <div class="kpi-sub">Total recorded duration</div>
         </div>
-        <div class="kpi-card">
+        <div class="kpi-cell">
           <div class="kpi-label">Tokens</div>
           <div class="kpi-value">${stats.totalTokens.toLocaleString("en-US")}</div>
           <div class="kpi-sub">Across LLM turns</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Est. Cost</div>
+        <div class="kpi-cell">
+          <div class="kpi-label">Recorded Spend</div>
           <div class="kpi-value">$${stats.totalCostUsd.toFixed(4)}</div>
-          <div class="kpi-sub">USD recorded</div>
+          <div class="kpi-sub">Model API estimate</div>
         </div>
-      </div>
+      </section>
     `;
   }
 
   const drift = computeCassetteDrift(artifact.expected, artifact.actual);
   return `
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">Strict Replay</div>
+    <section class="kpi-strip" aria-label="Drift Telemetry">
+      <div class="kpi-cell">
+        <div class="kpi-label">Strict Replay <span class="dot ${drift.hasDrift ? "dot-err" : "dot-ok"}"></span></div>
         <div class="kpi-value"><span class="status-badge ${drift.hasDrift ? "status-err" : "status-ok"}">${drift.hasDrift ? "DRIFT" : "MATCH"}</span></div>
         <div class="kpi-sub">${escapeHtml(artifact.name)}</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <div class="kpi-label">Matched</div>
         <div class="kpi-value">${drift.matchedCount}</div>
-        <div class="kpi-sub">Exact fingerprint</div>
+        <div class="kpi-sub">Exact SHA-256</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <div class="kpi-label">Drifted</div>
         <div class="kpi-value">${drift.driftedCount}</div>
         <div class="kpi-sub">Field / hash mismatch</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <div class="kpi-label">Missing</div>
         <div class="kpi-value">${drift.missingCount}</div>
-        <div class="kpi-sub">Unconsumed expected</div>
+        <div class="kpi-sub">Unconsumed baseline</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <div class="kpi-label">Extra</div>
         <div class="kpi-value">${drift.extraCount}</div>
-        <div class="kpi-sub">Unexpected live calls</div>
+        <div class="kpi-sub">Unexpected calls</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <div class="kpi-label">Runtimes</div>
         <div class="kpi-value">${escapeHtml(artifact.expected.runtime.language)} → ${escapeHtml(artifact.actual.runtime.language)}</div>
-        <div class="kpi-sub">Cross-language diff</div>
+        <div class="kpi-sub">Cross-language parity</div>
       </div>
-    </div>
+    </section>
   `;
 }
 
@@ -607,21 +816,43 @@ export function mountPlayground(root: HTMLElement): void {
       storedTheme = saved;
     }
   } catch {
-    // ignore storage access issues
+    // ignore storage restrictions
   }
+
+  const initialEntries = getTimelineSummary(initial.artifact).entries;
+  const firstInteresting =
+    initialEntries.find((e) => e.status === "error")?.id ??
+    initialEntries[0]?.id ??
+    null;
 
   const state: PlaygroundState = {
     theme: storedTheme,
     activeSampleId: "report-findings",
     activeTab: "timeline",
+    loaderOpen: false,
     artifact: initial.artifact,
     rawInput: initial.rawInput,
     actualCassetteInput: "",
     customActualCassette: null,
     validationErrors: [],
     findingFilter: "all",
+    spanFilter: "all",
+    spanQuery: "",
+    selectedEntryId: firstInteresting,
     badgeLabel: "evalvcr",
     copyStatus: "",
+  };
+
+  let copyTimer: number | null = null;
+  const setToast = (msg: string) => {
+    state.copyStatus = msg;
+    if (copyTimer !== null) {
+      window.clearTimeout(copyTimer);
+    }
+    copyTimer = window.setTimeout(() => {
+      state.copyStatus = "";
+      render();
+    }, 2600);
   };
 
   const applyTheme = () => {
@@ -633,11 +864,19 @@ export function mountPlayground(root: HTMLElement): void {
     }
   };
 
+  const pickDefaultEntry = (artifact: LoadedArtifact): string | null => {
+    const entries = getTimelineSummary(artifact).entries;
+    return (
+      entries.find((e) => e.status === "error")?.id ?? entries[0]?.id ?? null
+    );
+  };
+
   const loadJsonText = (rawText: string, sourceLabel: string) => {
     state.rawInput = rawText;
     const res = parseEvalVcrJson(rawText, sourceLabel);
     if (!res.ok) {
       state.validationErrors = res.errors;
+      state.loaderOpen = true;
       render();
       return;
     }
@@ -645,9 +884,14 @@ export function mountPlayground(root: HTMLElement): void {
     state.activeSampleId = "custom";
     state.artifact = res.artifact;
     state.customActualCassette = null;
+    state.spanFilter = "all";
+    state.spanQuery = "";
+    state.selectedEntryId = pickDefaultEntry(res.artifact);
+    state.loaderOpen = false;
     if (res.artifact.kind === "drift-pair") {
       state.activeTab = "diff";
     }
+    setToast(`Loaded ${sourceLabel}`);
     render();
   };
 
@@ -656,22 +900,132 @@ export function mountPlayground(root: HTMLElement): void {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
       }
-      state.copyStatus = `${label} copied to clipboard`;
+      setToast(`${label} copied`);
     } catch {
-      state.copyStatus = `Copy failed — select and copy ${label} manually`;
+      setToast(`Select and copy ${label}`);
     }
     render();
   };
 
+  const readFileAndLoad = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      loadJsonText(text, file.name);
+    };
+    reader.readAsText(file);
+  };
+
+  // Global drag-and-drop and keyboard navigation (bound once per mount)
+  let dragDepth = 0;
+  const toggleDragOverlay = (visible: boolean) => {
+    const overlay = root.querySelector<HTMLElement>("#window-drag-overlay");
+    if (overlay) {
+      overlay.classList.toggle("visible", visible);
+    }
+  };
+
+  window.addEventListener("dragenter", (e) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+      dragDepth += 1;
+      toggleDragOverlay(true);
+    }
+  });
+  window.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+    }
+  });
+  window.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      toggleDragOverlay(false);
+    }
+  });
+  window.addEventListener("drop", (e) => {
+    if (e.dataTransfer?.files?.length) {
+      e.preventDefault();
+      dragDepth = 0;
+      toggleDragOverlay(false);
+      const file = e.dataTransfer.files[0];
+      if (file) {
+        readFileAndLoad(file);
+      }
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    const target = e.target as HTMLElement | null;
+    const isTyping =
+      target?.tagName === "INPUT" ||
+      target?.tagName === "TEXTAREA" ||
+      target?.isContentEditable;
+
+    if (e.key === "Escape") {
+      if (state.loaderOpen) {
+        state.loaderOpen = false;
+        render();
+      } else if (state.spanQuery) {
+        state.spanQuery = "";
+        render();
+      }
+      return;
+    }
+
+    if (isTyping) return;
+
+    if (e.key === "/") {
+      e.preventDefault();
+      if (state.activeTab !== "timeline") {
+        state.activeTab = "timeline";
+        render();
+      }
+      const searchEl = root.querySelector<HTMLInputElement>("#span-search-input");
+      searchEl?.focus();
+      return;
+    }
+
+    if (e.key === "1" || e.key === "2" || e.key === "3" || e.key === "4") {
+      const order: ActiveTab[] = ["timeline", "diff", "findings", "export"];
+      const next = order[Number(e.key) - 1];
+      if (next && next !== state.activeTab) {
+        state.activeTab = next;
+        render();
+      }
+      return;
+    }
+
+    if (
+      state.activeTab === "timeline" &&
+      (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "j" || e.key === "k")
+    ) {
+      const visible = filterEntries(
+        getTimelineSummary(state.artifact).entries,
+        state.spanFilter,
+        state.spanQuery
+      );
+      if (visible.length === 0) return;
+      e.preventDefault();
+      const idx = visible.findIndex((item) => item.id === state.selectedEntryId);
+      const step = e.key === "ArrowDown" || e.key === "j" ? 1 : -1;
+      const nextIdx =
+        idx < 0
+          ? 0
+          : Math.min(visible.length - 1, Math.max(0, idx + step));
+      const nextEntry = visible[nextIdx];
+      if (nextEntry && nextEntry.id !== state.selectedEntryId) {
+        state.selectedEntryId = nextEntry.id;
+        render();
+      }
+    }
+  });
+
   const render = () => {
     applyTheme();
 
-    const timelineCount =
-      state.artifact.kind === "report"
-        ? buildTimelineFromReport(state.artifact.report).entries.length
-        : state.artifact.kind === "cassette"
-          ? state.artifact.cassette.interactions.length
-          : state.artifact.actual.interactions.length;
+    const timelineSummary = getTimelineSummary(state.artifact);
+    const timelineCount = timelineSummary.entries.length;
 
     const findingsCount =
       state.artifact.kind === "report"
@@ -694,18 +1048,55 @@ export function mountPlayground(root: HTMLElement): void {
             ? state.artifact.report.summary.casesFailed
             : 0;
 
-    const sampleButtons = SAMPLE_PRESETS.map(
+    const samplePills = SAMPLE_PRESETS.map(
       (preset) => `
       <button
         type="button"
-        class="sample-btn ${state.activeSampleId === preset.id ? "active" : ""}"
+        class="sample-pill ${state.activeSampleId === preset.id ? "active" : ""}"
         data-sample-id="${escapeHtml(preset.id)}"
+        title="${escapeHtml(preset.subtitle)}"
       >
-        <span class="sample-btn-title">${escapeHtml(preset.title)}</span>
-        <span class="sample-btn-sub">${escapeHtml(preset.subtitle)}</span>
+        <span class="dot ${sampleDotClass(preset.id)}"></span>
+        <span>${escapeHtml(preset.title)}</span>
+        <span class="scenario-tag">${sampleShortTag(preset.id)}</span>
       </button>
     `
     ).join("");
+
+    const loaderDrawer = state.loaderOpen
+      ? `
+        <section class="loader-drawer" aria-label="Load or Paste JSON Artifact">
+          <div class="section-head" style="margin-bottom:10px">
+            <div>
+              <h2 class="section-title">Load Local Artifact or Paste JSON</h2>
+              <div class="section-hint">Supports <code>evalvcr.report.v1</code>, <code>evalvcr.cassette.v1</code>, and <code>evalvcr.drift-pair.v1</code> — parsed entirely in-browser.</div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-icon" data-action="toggle-loader" aria-label="Close loader">
+              ${ICONS.close}
+            </button>
+          </div>
+          <div class="loader-grid">
+            <div class="dropzone" id="file-dropzone" tabindex="0" role="button" aria-label="Drop or select evalvcr JSON file">
+              <div class="dropzone-icon">${ICONS.upload}</div>
+              <p class="dropzone-title">Drop <code>.evalvcr.json</code> or <code>report.json</code></p>
+              <p class="dropzone-sub">Click to browse local files — data never leaves your browser</p>
+              <input id="file-picker" class="file-input-hidden" type="file" accept=".json,application/json" />
+            </div>
+            <div>
+              <textarea id="json-paste-input" class="mono-input" spellcheck="false" aria-label="Paste evalvcr JSON payload"></textarea>
+              <div class="drawer-actions">
+                <div class="btn-group">
+                  <button type="button" class="btn btn-primary btn-xs" data-action="load-pasted">Inspect JSON</button>
+                  <button type="button" class="btn btn-xs" data-action="format-pasted">Format</button>
+                  <button type="button" class="btn btn-xs" data-action="clear-pasted">Clear</button>
+                </div>
+                <span class="section-hint">Active: ${escapeHtml(state.artifact.label)}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      `
+      : "";
 
     const errorBanner =
       state.validationErrors.length > 0
@@ -717,14 +1108,14 @@ export function mountPlayground(root: HTMLElement): void {
               ${state.validationErrors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}
             </ul>
           </div>
-          <button type="button" class="btn" data-action="dismiss-error">Dismiss</button>
+          <button type="button" class="btn btn-xs" data-action="dismiss-error">Dismiss</button>
         </div>
       `
         : "";
 
     let tabBody = "";
     if (state.activeTab === "timeline") {
-      tabBody = renderTimelineSection(state.artifact);
+      tabBody = renderTimelineSection(state);
     } else if (state.activeTab === "diff") {
       tabBody = renderDiffSection(state);
     } else if (state.activeTab === "findings") {
@@ -734,84 +1125,96 @@ export function mountPlayground(root: HTMLElement): void {
     }
 
     root.innerHTML = `
-      <div class="app-shell">
-        <header class="topbar">
-          <div class="brand">
-            <div class="brand-mark">VCR</div>
-            <div>
-              <h1 class="brand-title">evalvcr Playground</h1>
-              <p class="brand-subtitle">Zero-backend Cassette v1, Strict Replay Drift, Trace Timeline &amp; Security Report Inspector</p>
-            </div>
-          </div>
-          <div class="topbar-actions">
-            <span class="pill-badge accent">100% Client-Side · $0 Static</span>
-            ${state.copyStatus ? `<span class="pill-badge">${escapeHtml(state.copyStatus)}</span>` : ""}
-            <button type="button" class="btn" data-action="toggle-theme">
-              ${state.theme === "dark" ? "☀ Light Theme" : "🌙 Dark Theme"}
-            </button>
-          </div>
-        </header>
+      <div class="drag-overlay" id="window-drag-overlay">
+        <div class="drag-overlay-card">
+          <div class="dropzone-icon" style="margin:0 auto 10px">${ICONS.upload}</div>
+          <h3 style="margin:0 0 4px">Drop evalvcr JSON to inspect</h3>
+          <p class="section-hint" style="margin:0">Cassettes, evaluation reports, or drift pairs are parsed locally in your browser.</p>
+        </div>
+      </div>
 
+      <header class="topbar">
+        <div class="topbar-left">
+          <a class="brand-link" href="https://github.com/evalvcr/evalvcr" target="_blank" rel="noopener noreferrer">
+            <span class="brand-logo">${ICONS.logo}</span>
+            <span>evalvcr</span>
+          </a>
+          <span class="crumb-sep">/</span>
+          <span class="crumb-page">Playground</span>
+          <span class="privacy-pill" title="Strict Content-Security-Policy (connect-src 'none') ensures cassettes and reports never leave your browser.">
+            ${ICONS.lock} Local Browser · No Uploads
+          </span>
+        </div>
+
+        <div class="topbar-right">
+          ${state.copyStatus ? `<span class="toast-pill">${ICONS.check} ${escapeHtml(state.copyStatus)}</span>` : ""}
+          <button type="button" class="btn ${state.loaderOpen ? "" : "btn-primary"}" data-action="toggle-loader">
+            ${ICONS.upload} ${state.loaderOpen ? "Hide Loader" : "Load JSON"}
+          </button>
+          <a class="nav-link" href="https://evalvcr.mintlify.site" target="_blank" rel="noopener noreferrer">
+            ${ICONS.book} Docs
+          </a>
+          <a class="nav-link" href="https://github.com/evalvcr/evalvcr" target="_blank" rel="noopener noreferrer">
+            ${ICONS.github} GitHub
+          </a>
+          <button type="button" class="btn btn-icon" data-action="toggle-theme" title="Toggle dark/light theme" aria-label="Toggle theme">
+            ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
+          </button>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <div class="scenario-bar" role="region" aria-label="Sample Scenarios">
+          <div class="scenario-pills">
+            <span class="scenario-label">Samples</span>
+            ${samplePills}
+            ${state.activeSampleId === "custom" ? `<span class="sample-pill active"><span class="dot dot-ok"></span><span>${escapeHtml(state.artifact.label)}</span><span class="scenario-tag">custom</span></span>` : ""}
+          </div>
+          <div class="scenario-meta">
+            <span class="section-hint">Drop any <code>.evalvcr.json</code> file anywhere</span>
+          </div>
+        </div>
+
+        ${loaderDrawer}
         ${errorBanner}
-
-        <section class="input-grid" aria-label="Artifact Loader">
-          <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">Built-in Samples &amp; File Upload</h2>
-              <span class="panel-hint">v1 schemas</span>
-            </div>
-            <div class="sample-list">${sampleButtons}</div>
-            <div class="dropzone" id="file-dropzone" tabindex="0" role="button" aria-label="Drop or select evalvcr JSON file">
-              <p class="dropzone-title">Drop <code>.evalvcr.json</code> or <code>report.json</code> here</p>
-              <p class="dropzone-sub">Or click to browse local files — nothing is ever uploaded off your machine</p>
-              <input id="file-picker" class="file-input-hidden" type="file" accept=".json,application/json" />
-            </div>
-          </div>
-
-          <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">Paste Cassette v1 / Report v1 / Drift Pair JSON</h2>
-              <span class="panel-hint">Active: ${escapeHtml(state.artifact.label)}</span>
-            </div>
-            <textarea id="json-paste-input" class="mono-input" spellcheck="false" aria-label="Paste evalvcr JSON payload"></textarea>
-            <div class="input-actions">
-              <div class="btn-group">
-                <button type="button" class="btn btn-primary" data-action="load-pasted">Inspect JSON</button>
-                <button type="button" class="btn" data-action="format-pasted">Format</button>
-                <button type="button" class="btn" data-action="clear-pasted">Clear</button>
-              </div>
-              <span class="panel-hint">Supports <code>evalvcr.report.v1</code>, <code>evalvcr.cassette.v1</code>, <code>evalvcr.drift-pair.v1</code></span>
-            </div>
-          </div>
-        </section>
-
         ${renderKpis(state.artifact)}
 
-        <main class="panel">
-          <nav class="tabs-bar" aria-label="Inspector Views">
-            <button type="button" class="tab-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">
-              Tool-Call Timeline <span class="tab-count">${timelineCount}</span>
-            </button>
-            <button type="button" class="tab-btn ${state.activeTab === "diff" ? "active" : ""}" data-tab="diff">
-              Trace Diffs &amp; Drift <span class="tab-count">${diffCount}</span>
-            </button>
-            <button type="button" class="tab-btn ${state.activeTab === "findings" ? "active" : ""}" data-tab="findings">
-              Security Findings <span class="tab-count">${findingsCount}</span>
-            </button>
-            <button type="button" class="tab-btn ${state.activeTab === "export" ? "active" : ""}" data-tab="export">
-              PR Summary &amp; SVG Badge
-            </button>
-          </nav>
+        <main class="workbench">
+          <div class="tabs-header">
+            <nav class="tabs-list" aria-label="Inspector Views">
+              <button type="button" class="tab-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">
+                ${ICONS.layers} Waterfall <span class="tab-count">${timelineCount}</span>
+              </button>
+              <button type="button" class="tab-btn ${state.activeTab === "diff" ? "active" : ""}" data-tab="diff">
+                ${ICONS.diff} Drift &amp; Diffs <span class="tab-count">${diffCount}</span>
+              </button>
+              <button type="button" class="tab-btn ${state.activeTab === "findings" ? "active" : ""}" data-tab="findings">
+                ${ICONS.shield} Security <span class="tab-count">${findingsCount}</span>
+              </button>
+              <button type="button" class="tab-btn ${state.activeTab === "export" ? "active" : ""}" data-tab="export">
+                ${ICONS.share} PR &amp; Badge
+              </button>
+            </nav>
+            <div class="kbd-hint">
+              <span class="kbd">↑</span><span class="kbd">↓</span> spans · <span class="kbd">/</span> filter · <span class="kbd">1</span>–<span class="kbd">4</span> views
+            </div>
+          </div>
+
           ${tabBody}
         </main>
 
-        <footer class="footer-note">
-          evalvcr MIT Open Source · Browser-only execution (<code>connect-src 'none'</code>) · Compatible with TypeScript &amp; Python v1 schemas
+        <footer class="footer-bar">
+          <span>evalvcr · MIT Open Source · Browser-isolated inspection (<code>connect-src 'none'</code>) · TypeScript &amp; Python v1 parity</span>
+          <div class="footer-links">
+            <a href="https://evalvcr.mintlify.site" target="_blank" rel="noopener noreferrer">Documentation</a>
+            <a href="https://www.npmjs.com/package/evalvcr" target="_blank" rel="noopener noreferrer">npm</a>
+            <a href="https://github.com/evalvcr/evalvcr" target="_blank" rel="noopener noreferrer">GitHub</a>
+          </div>
         </footer>
       </div>
     `;
 
-    // Hydrate textarea values safely via .value (never HTML interpolation)
+    // Safe textarea hydration
     const pasteBox = root.querySelector<HTMLTextAreaElement>("#json-paste-input");
     if (pasteBox) {
       pasteBox.value = state.rawInput;
@@ -835,6 +1238,22 @@ export function mountPlayground(root: HTMLElement): void {
       mdOutput.value = generateMarkdownSummary(state.artifact);
     }
 
+    // Span search input (preserve caret when re-rendering)
+    const spanSearch = root.querySelector<HTMLInputElement>("#span-search-input");
+    if (spanSearch) {
+      spanSearch.addEventListener("input", () => {
+        const pos = spanSearch.selectionStart ?? spanSearch.value.length;
+        state.spanQuery = spanSearch.value;
+        render();
+        const nextInput = root.querySelector<HTMLInputElement>("#span-search-input");
+        if (nextInput) {
+          nextInput.focus();
+          nextInput.setSelectionRange(pos, pos);
+        }
+      });
+    }
+
+    // Live SVG badge label editor
     const badgeInput = root.querySelector<HTMLInputElement>("#badge-label-input");
     if (badgeInput) {
       badgeInput.addEventListener("input", () => {
@@ -844,7 +1263,7 @@ export function mountPlayground(root: HTMLElement): void {
           state.badgeLabel
         );
         const svg = generateSvgBadge(spec);
-        const img = root.querySelector<HTMLImageElement>(".badge-preview-box img");
+        const img = root.querySelector<HTMLImageElement>(".badge-canvas img");
         if (img) {
           img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
           img.alt = `${spec.label}: ${spec.message}`;
@@ -856,7 +1275,7 @@ export function mountPlayground(root: HTMLElement): void {
       });
     }
 
-    // Wire sample buttons
+    // Sample scenario switcher
     root.querySelectorAll<HTMLButtonElement>("[data-sample-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.dataset.sampleId as SampleId;
@@ -866,7 +1285,9 @@ export function mountPlayground(root: HTMLElement): void {
         state.rawInput = loaded.rawInput;
         state.validationErrors = [];
         state.customActualCassette = null;
-        state.copyStatus = "";
+        state.spanFilter = "all";
+        state.spanQuery = "";
+        state.selectedEntryId = pickDefaultEntry(loaded.artifact);
         if (id === "drift-pair") {
           state.activeTab = "diff";
         } else if (id === "cassette-mcp") {
@@ -876,16 +1297,31 @@ export function mountPlayground(root: HTMLElement): void {
       });
     });
 
-    // Wire tab buttons
+    // Inspector tab switching
     root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.activeTab = btn.dataset.tab as ActiveTab;
-        state.copyStatus = "";
         render();
       });
     });
 
-    // Wire finding filters
+    // Waterfall row selection
+    root.querySelectorAll<HTMLButtonElement>("[data-entry-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedEntryId = btn.dataset.entryId ?? null;
+        render();
+      });
+    });
+
+    // Waterfall kind filters
+    root.querySelectorAll<HTMLButtonElement>("[data-span-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.spanFilter = btn.dataset.spanFilter as SpanFilter;
+        render();
+      });
+    });
+
+    // Finding severity filters
     root
       .querySelectorAll<HTMLButtonElement>("[data-finding-filter]")
       .forEach((btn) => {
@@ -897,19 +1333,10 @@ export function mountPlayground(root: HTMLElement): void {
         });
       });
 
-    // Wire dropzone & file picker
+    // Local file dropzone inside drawer
     const dropzone = root.querySelector<HTMLElement>("#file-dropzone");
     const filePicker = root.querySelector<HTMLInputElement>("#file-picker");
     if (dropzone && filePicker) {
-      const handleFile = (file: File) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const text = typeof reader.result === "string" ? reader.result : "";
-          loadJsonText(text, file.name);
-        };
-        reader.readAsText(file);
-      };
-
       dropzone.addEventListener("click", () => filePicker.click());
       dropzone.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -929,23 +1356,26 @@ export function mountPlayground(root: HTMLElement): void {
         dropzone.classList.remove("dragover");
         const file = e.dataTransfer?.files?.[0];
         if (file) {
-          handleFile(file);
+          readFileAndLoad(file);
         }
       });
       filePicker.addEventListener("change", () => {
         const file = filePicker.files?.[0];
         if (file) {
-          handleFile(file);
+          readFileAndLoad(file);
         }
       });
     }
 
-    // Wire actions
+    // Action buttons
     root.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const action = btn.dataset.action;
         if (action === "toggle-theme") {
           state.theme = state.theme === "dark" ? "light" : "dark";
+          render();
+        } else if (action === "toggle-loader") {
+          state.loaderOpen = !state.loaderOpen;
           render();
         } else if (action === "load-pasted") {
           loadJsonText(state.rawInput, "Pasted JSON");
@@ -990,6 +1420,17 @@ export function mountPlayground(root: HTMLElement): void {
           state.customActualCassette = null;
           state.validationErrors = [];
           render();
+        } else if (action === "copy-span-json") {
+          const visible = filterEntries(
+            getTimelineSummary(state.artifact).entries,
+            state.spanFilter,
+            state.spanQuery
+          );
+          const sel =
+            visible.find((e) => e.id === state.selectedEntryId) ?? visible[0];
+          if (sel) {
+            void copyText(formatJson(sel.detail), "Span JSON");
+          }
         } else if (action === "copy-markdown") {
           void copyText(generateMarkdownSummary(state.artifact), "Markdown");
         } else if (action === "copy-svg") {
@@ -1010,7 +1451,7 @@ export function mountPlayground(root: HTMLElement): void {
           link.click();
           document.body.removeChild(link);
           URL.revokeObjectURL(url);
-          state.copyStatus = "Downloaded evalvcr-badge.svg";
+          setToast("Downloaded evalvcr-badge.svg");
           render();
         }
       });

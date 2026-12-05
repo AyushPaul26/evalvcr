@@ -10,6 +10,11 @@ import {
   escapeXml,
   generateSvgBadge,
 } from "../src/badge";
+import {
+  escapeHtml,
+  highlightJson,
+  highlightRedactedText,
+} from "../src/highlight";
 import { generateMarkdownSummary } from "../src/markdown";
 import {
   SAMPLE_CASSETTE_MCP_LLM,
@@ -242,5 +247,34 @@ describe("Markdown PR summary & SVG badge generation", () => {
     );
     expect(headerKeys).toContain("X-Content-Type-Options");
     expect(headerKeys).toContain("Content-Security-Policy");
+  });
+
+  it("highlights JSON syntax safely, escapes HTML, and badges redaction markers", () => {
+    const html = highlightJson({
+      prompt: "<script>alert(1)</script>",
+      token: "[REDACTED:API_TOKEN]",
+      count: 42,
+      ok: true,
+      missing: null,
+    });
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain('<span class="tok-redacted">[REDACTED:API_TOKEN]</span>');
+    expect(html).toContain('<span class="tok-num">42</span>');
+    expect(html).toContain('<span class="tok-bool">true</span>');
+    expect(html).toContain('<span class="tok-null">null</span>');
+
+    const redacted = highlightRedactedText("Secret: [REDACTED:SECRET] <tag>");
+    expect(redacted).toContain('<span class="tok-redacted">[REDACTED:SECRET]</span>');
+    expect(redacted).toContain("&lt;tag&gt;");
+    expect(escapeHtml(`"a"&'b'`)).toBe("&quot;a&quot;&amp;&#39;b&#39;");
+  });
+
+  it("contains no operational hosting cost messaging in public UI copy", () => {
+    const indexHtml = readFileSync(resolve(playgroundRoot, "index.html"), "utf8");
+    const viewerTs = readFileSync(resolve(playgroundRoot, "src/viewer.ts"), "utf8");
+    for (const content of [indexHtml, viewerTs]) {
+      expect(content).not.toMatch(/\$0\b|zero-cost|free tier|0\/month/i);
+    }
   });
 });

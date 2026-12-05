@@ -2,7 +2,7 @@
   "name": "@evalvcr/playground",
   "private": true,
   "version": "0.1.0",
-  "description": "Zero-backend static companion UI for inspecting evalvcr cassettes, traces, and reports",
+  "description": "Interactive client-side trace waterfall, cassette drift, and evaluation report inspector for evalvcr",
   "type": "module",
   "license": "MIT",
   "engines": {

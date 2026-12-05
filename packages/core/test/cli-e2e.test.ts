@@ -98,7 +98,6 @@ defineEval("cli-pass", {
     const reportPath = join(dir, "report.json");
     const passRes = runCliProc([
       "run",
-      passEval,
       "--json",
       "--cassette-dir",
       cassetteDir,
@@ -106,6 +105,8 @@ defineEval("cli-pass", {
       storageDir,
       "--output",
       reportPath,
+      "--",
+      passEval,
     ]);
     expect(passRes.status).toBe(0);
     const parsedReport = JSON.parse(passRes.stdout) as unknown;

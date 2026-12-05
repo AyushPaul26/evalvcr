@@ -122,6 +122,10 @@ function parseCliArgs(argv: string[]): ParsedArgs {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--") {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
     if (arg === "-h" || arg === "--help") {
       flags.set("help", true);
       continue;

@@ -58,7 +58,9 @@ jobs:
         run: |
           node packages/core/dist/cli.js --version
           node packages/core/dist/cli.js --help
-          ./packages/scorers/node_modules/.bin/evalvcr --version | grep -E "^evalvcr [0-9]+\.[0-9]+\.[0-9]+"
+          chmod +x packages/core/dist/cli.js
+          ln -sf "$PWD/packages/core/dist/cli.js" /tmp/evalvcr-symlink
+          /tmp/evalvcr-symlink --version | grep -E "^evalvcr [0-9]+\.[0-9]+\.[0-9]+"
           set +e
           node packages/core/dist/cli.js inspect ./definitely-not-existing-path.json
           EXIT_CODE=$?

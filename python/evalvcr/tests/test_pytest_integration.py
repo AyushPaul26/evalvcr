@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import os
 import subprocess
 import sys
@@ -11,6 +12,14 @@ import unittest
 from pathlib import Path
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+
+
+def _has_registered_pytest11_entry_point() -> bool:
+    try:
+        eps = importlib.metadata.entry_points(group="pytest11")
+        return any(ep.name == "evalvcr" for ep in eps)
+    except Exception:
+        return False
 
 
 class TestRealPytestPluginIntegration(unittest.TestCase):
@@ -50,15 +59,16 @@ class TestRealPytestPluginIntegration(unittest.TestCase):
             env["PYTHONPATH"] = str(SRC_DIR)
             env["PYTHONIOENCODING"] = "utf-8"
 
-            # 1. Record cassette via real pytest -p evalvcr.pytest_plugin
+            plugin_args = [] if _has_registered_pytest11_entry_point() else ["-p", "evalvcr.pytest_plugin"]
+
+            # 1. Record cassette via real pytest + evalvcr pytest11 plugin
             rec = subprocess.run(
                 [
                     sys.executable,
                     "-m",
                     "pytest",
                     "-q",
-                    "-p",
-                    "evalvcr.pytest_plugin",
+                    *plugin_args,
                     "--evalvcr-mode=record",
                     f"--evalvcr-cassette-dir={cassette_dir}",
                     str(sample_test),
@@ -78,8 +88,7 @@ class TestRealPytestPluginIntegration(unittest.TestCase):
                     "-m",
                     "pytest",
                     "-q",
-                    "-p",
-                    "evalvcr.pytest_plugin",
+                    *plugin_args,
                     "--evalvcr-mode=strict",
                     f"--evalvcr-cassette-dir={cassette_dir}",
                     str(sample_test),

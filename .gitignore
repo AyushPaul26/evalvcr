@@ -9,6 +9,7 @@ apps/*/dist/
 coverage/
 *.tsbuildinfo
 .turbo/
+.vercel/
 .evalvcr/*.db
 .evalvcr/*.db-*
 .evalvcr/history.json

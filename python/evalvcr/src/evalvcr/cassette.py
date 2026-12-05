@@ -429,7 +429,7 @@ class CassetteVCR:
         mode: str = "replay",
         scrub: bool = True,
         allow_fallback_match: bool = False,
-        sdk_version: str = "0.1.0",
+        sdk_version: str = "0.1.1",
         metadata: dict[str, Any] | None = None,
     ) -> None:
         if mode not in VALID_MODES:

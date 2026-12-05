@@ -3,6 +3,13 @@
 All notable changes to `evalvcr` are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-06
+
+### Changed
+- **Local Web Inspector (`evalvcr serve`) & Playground UI**: Redesigned to a high-contrast Geist/Obsidian hairline layout with split-pane trace waterfall, syntax-highlighted JSON & `[REDACTED:...]` badge viewer, keyboard navigation, and zero external runtime dependencies.
+- **Documentation & Examples**: Added offline runnable TypeScript (`pnpm demo`) and Python (`examples/python-pytest/`) examples and updated package READMEs with live Documentation and Playground links.
+- **Supply Chain & Provenance**: Enabled npm OIDC Trusted Publishing with SLSA provenance attestation across `evalvcr`, `@evalvcr/scorers`, and `@evalvcr/storage-neon`; pinned GitHub Actions to commit SHAs and Docker base image to immutable SHA-256 digest; added CodeQL SAST and Dependabot; resolved all devDependency advisories (`0` open alerts).
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

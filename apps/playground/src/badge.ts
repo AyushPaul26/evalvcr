@@ -1,5 +1,5 @@
 // apps/playground/src/badge.ts
-// language: TypeScript | runtime: Browser SPA (ES2022) | dynamic SVG status/score badge generator
+// language: TypeScript | runtime: Browser SPA (ES2022) | dynamic WCAG-AA SVG status/score badge generator
 
 import { computeCassetteDrift } from "./schema";
 import type { LoadedArtifact } from "./types";
@@ -21,17 +21,8 @@ export function escapeXml(value: string): string {
 }
 
 function estimateTextWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    if ("ilI1.,:;|! ".includes(ch)) {
-      width += 4.2;
-    } else if ("mwMW@#%&".includes(ch)) {
-      width += 9.2;
-    } else {
-      width += 6.6;
-    }
-  }
-  return Math.ceil(width);
+  // Badge text uses 11px monospace, where glyphs have uniform advance width (~6.8px).
+  return Math.ceil(Array.from(text).length * 6.8);
 }
 
 export function buildBadgeSpecFromArtifact(
@@ -47,21 +38,23 @@ export function buildBadgeSpecFromArtifact(
       const hasWarnings = report.summary.findingsBySeverity.warning > 0;
       return {
         label,
-        message: hasWarnings ? `passed ${pct}% (${report.summary.findingsBySeverity.warning} warn)` : `passed ${pct}%`,
-        color: hasWarnings ? "#d97706" : "#10b981",
+        message: hasWarnings
+          ? `passed ${pct}% (${report.summary.findingsBySeverity.warning} warn)`
+          : `passed ${pct}%`,
+        color: hasWarnings ? "#b45309" : "#047857",
       };
     }
     if (report.status === "error") {
       return {
         label,
         message: `error (${report.summary.casesFailed} failed)`,
-        color: "#dc2626",
+        color: "#b91c1c",
       };
     }
     return {
       label,
       message: `failed ${pct}%`,
-      color: "#e11d48",
+      color: "#be123c",
     };
   }
 
@@ -75,7 +68,7 @@ export function buildBadgeSpecFromArtifact(
         redacted > 0
           ? `${count} interactions · ${redacted} scrubbed`
           : `${count} interactions · verified`,
-      color: "#0284c7",
+      color: "#0369a1",
     };
   }
 
@@ -84,26 +77,26 @@ export function buildBadgeSpecFromArtifact(
     return {
       label,
       message: `drift (${drift.driftedCount + drift.missingCount + drift.extraCount} diffs)`,
-      color: "#e11d48",
+      color: "#be123c",
     };
   }
   return {
     label,
     message: `strict match (${drift.matchedCount})`,
-    color: "#10b981",
+    color: "#047857",
   };
 }
 
 export function generateSvgBadge(spec: BadgeSpec): string {
   const label = spec.label.trim() || "evalvcr";
   const message = spec.message.trim() || "ready";
-  const labelWidth = Math.max(46, estimateTextWidth(label) + 16);
-  const messageWidth = Math.max(54, estimateTextWidth(message) + 16);
+  const labelWidth = Math.max(52, estimateTextWidth(label) + 18);
+  const messageWidth = Math.max(60, estimateTextWidth(message) + 18);
   const totalWidth = labelWidth + messageWidth;
   const labelX = Math.round((labelWidth / 2) * 10) / 10;
   const messageX = Math.round((labelWidth + messageWidth / 2) * 10) / 10;
   const aria = escapeXml(spec.ariaLabel ?? `${label}: ${message}`);
-  const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(spec.color) ? spec.color : "#10b981";
+  const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(spec.color) ? spec.color : "#047857";
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="22" role="img" aria-label="${aria}">`,

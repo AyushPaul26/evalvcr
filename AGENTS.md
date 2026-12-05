@@ -19,8 +19,8 @@ runtime dependencies without explicit maintainer approval.
   JCS canonical JSON & SHA-256 fingerprinting, `defineEval` runner,
   `evalvcr/evalite-compat`, MCP/AI-SDK/Anthropic/OpenAI/`fetch` interceptors,
   SQLite/JSON storage, local Web UI (`evalvcr serve`), and CLI.
-- `packages/scorers` (`@evalvcr/scorers`): 14 atomic, deterministic scorers (plus
-  cached `llmJudge`).
+- `packages/scorers` (`@evalvcr/scorers`): 14 atomic scorers (13 deterministic
+  quality, tool, budget, and security/integrity scorers plus cached `llmJudge`).
 - `packages/storage-neon` (`@evalvcr/storage-neon`): optional Neon Postgres
   PR-branch history adapter.
 - `python/evalvcr` (`evalvcr` on PyPI): pure-Python stdlib companion + guarded

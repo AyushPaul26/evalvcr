@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn, Sequence
 
+from evalvcr._version import __version__
 from evalvcr.cassette import (
     VALID_MODES,
     validate_cassette_v1,
@@ -173,6 +174,12 @@ def build_parser() -> _StrictArgumentParser:
     parser = _StrictArgumentParser(
         prog="evalvcr",
         description="Local-first AI-agent & MCP evaluation and deterministic VCR cassette CLI",
+    )
+    parser.add_argument(
+        "-v",
+        "--version",
+        action="version",
+        version=f"evalvcr {__version__}",
     )
     sub = parser.add_subparsers(dest="command")
 

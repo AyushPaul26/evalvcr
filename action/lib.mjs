@@ -2,7 +2,31 @@
 // language: JavaScript (ESM) | runtime: Node >= 20 | shared GitHub Action helpers for evalvcr
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute, relative } from "node:path";
+
+export const ACTION_EVALVCR_VERSION = "0.1.2";
+
+function normalizeSarifUri(rawFile) {
+  if (typeof rawFile !== "string" || rawFile.trim().length === 0) {
+    return "evalvcr.report.json";
+  }
+  let target = rawFile.trim();
+  if (isAbsolute(target)) {
+    const rel = relative(process.cwd(), target);
+    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+      target = rel;
+    }
+  }
+  return target.replace(/\\/g, "/").replace(/^\.\//, "") || "evalvcr.report.json";
+}
+
+function parseNextLinkHeader(linkHeader) {
+  if (typeof linkHeader !== "string" || !linkHeader) {
+    return null;
+  }
+  const match = /<([^>]+)>;\s*rel="next"/i.exec(linkHeader);
+  return match ? match[1] : null;
+}
 
 export const PR_COMMENT_MARKER = "<!-- evalvcr-pr-comment -->";
 export const SARIF_SCHEMA_URL =
@@ -56,7 +80,7 @@ export function mapSeverityToSarifLevel(severity) {
   return "note";
 }
 
-export function reportToSarif(report, toolVersion = "0.1.0") {
+export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
   const findings = Array.isArray(report.findings) ? report.findings : [];
   const rulesMap = new Map();
 
@@ -80,11 +104,11 @@ export function reportToSarif(report, toolVersion = "0.1.0") {
   }
 
   const results = findings.map((finding) => {
-    const uri =
-      typeof finding.file === "string" && finding.file.trim().length > 0
-        ? finding.file
-        : "evalvcr.report.json";
+    const uri = normalizeSarifUri(finding.file);
     const textParts = [String(finding.message || "Finding detected")];
+    if (finding.evidence) {
+      textParts.push(`Evidence: ${String(finding.evidence)}`);
+    }
     if (finding.remediation) {
       textParts.push(`Remediation: ${String(finding.remediation)}`);
     }
@@ -103,6 +127,14 @@ export function reportToSarif(report, toolVersion = "0.1.0") {
           },
         },
       ],
+      ...(finding.suite || finding.caseName
+        ? {
+            properties: {
+              ...(finding.suite ? { suite: String(finding.suite) } : {}),
+              ...(finding.caseName ? { caseName: String(finding.caseName) } : {}),
+            },
+          }
+        : {}),
     };
   });
 
@@ -114,7 +146,7 @@ export function reportToSarif(report, toolVersion = "0.1.0") {
         tool: {
           driver: {
             name: "evalvcr",
-            version: String(report.runtime?.version || toolVersion),
+            version: String(toolVersion),
             informationUri: "https://github.com/evalvcr/evalvcr",
             rules: Array.from(rulesMap.values()),
           },
@@ -317,17 +349,31 @@ export async function upsertStickyPrComment({
     "Content-Type": "application/json",
   };
 
-  const listRes = await fetchImpl(`${base}?per_page=100`, { headers });
-  if (!listRes.ok) {
-    throw new Error(`Failed to list PR comments: HTTP ${listRes.status}`);
-  }
-  const comments = await listRes.json();
-  const existing = Array.isArray(comments)
-    ? comments.find(
+  let existing;
+  let nextUrl = `${base}?per_page=100`;
+  let pages = 0;
+  while (nextUrl && pages < 20) {
+    pages += 1;
+    const listRes = await fetchImpl(nextUrl, { headers });
+    if (!listRes.ok) {
+      throw new Error(`Failed to list PR comments: HTTP ${listRes.status}`);
+    }
+    const comments = await listRes.json();
+    if (Array.isArray(comments)) {
+      existing = comments.find(
         (c) =>
           typeof c?.body === "string" && c.body.includes(PR_COMMENT_MARKER)
-      )
-    : undefined;
+      );
+      if (existing) {
+        break;
+      }
+    }
+    const linkHeader =
+      typeof listRes.headers?.get === "function"
+        ? listRes.headers.get("link")
+        : undefined;
+    nextUrl = parseNextLinkHeader(linkHeader);
+  }
 
   if (existing && existing.id) {
     const patchUrl = `${apiUrl.replace(/\/$/, "")}/repos/${repository}/issues/comments/${existing.id}`;

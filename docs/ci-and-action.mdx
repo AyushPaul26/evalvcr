@@ -26,7 +26,7 @@ jobs:
 
       - name: Run deterministic VCR evals
         id: eval
-        uses: evalvcr/evalvcr@v0.1.0
+        uses: evalvcr/evalvcr@v0.1.2
         with:
           paths: ./evals
           mode: strict
@@ -37,7 +37,7 @@ jobs:
 
       - name: Upload SARIF to GitHub Code Scanning
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: ${{ steps.eval.outputs.sarif-file }}
 ```
@@ -49,13 +49,13 @@ jobs:
 
 ## Docker Container
 
-Build or run the multi-stage `node:22-alpine` non-root container:
+Run the official multi-arch (`linux/amd64`, `linux/arm64`) non-root `node:22-alpine` container image from [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr):
 
 ```bash
-docker run --rm -v "$(pwd):/workspace" ghcr.io/evalvcr/evalvcr:latest \
+docker run --rm -v "$(pwd):/workspace" evalvcr/evalvcr:latest \
   run ./evals --mode strict --format pretty
 ```
 
 ## Optional Neon PR-Branch Storage
 
-For teams tracking eval score regressions across GitHub pull requests, `@evalvcr/storage-neon` provides `NEON_SCHEMA_SQL`, `NeonStorageAdapter`, `createHttpSqlExecutor`, and `resolveBranchContext` without requiring Postgres for local runs.
+For teams tracking eval score regressions across GitHub pull requests, [`@evalvcr/storage-neon`](https://www.npmjs.com/package/@evalvcr/storage-neon) provides `NEON_SCHEMA_SQL`, `NeonStorageAdapter`, `createHttpSqlExecutor`, and `resolveBranchContext` without requiring Postgres for local runs.

@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from evalvcr._version import __version__
 from evalvcr.scrub import scrub_value, scrub_value_detailed
 
 VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
@@ -429,7 +430,7 @@ class CassetteVCR:
         mode: str = "replay",
         scrub: bool = True,
         allow_fallback_match: bool = False,
-        sdk_version: str = "0.1.1",
+        sdk_version: str = __version__,
         metadata: dict[str, Any] | None = None,
     ) -> None:
         if mode not in VALID_MODES:

@@ -2,12 +2,18 @@
 // language: TypeScript | runtime: Browser SPA (ES2022) | Markdown PR summary generator
 
 import { computeCassetteDrift } from "./schema";
-import type { CassetteV1, LoadedArtifact, ReportV1 } from "./types";
+import type {
+  CassetteV1,
+  LoadedArtifact,
+  ReportV1,
+  SecurityFindingV1,
+} from "./types";
 
 function escapeCell(value: unknown): string {
   const str = String(value ?? "");
   return str
     .replace(/\|/g, "\\|")
+    .replace(/`/g, "\\`")
     .replace(/\r?\n/g, " ")
     .trim();
 }
@@ -18,6 +24,25 @@ function formatPct(value: number): string {
 
 function formatCost(cost: number): string {
   return `$${cost.toFixed(4)}`;
+}
+
+export function collectReportFindings(report: ReportV1): SecurityFindingV1[] {
+  if (report.findings.length > 0) {
+    return report.findings;
+  }
+  const collected: SecurityFindingV1[] = [];
+  for (const suite of report.suites) {
+    for (const c of suite.cases) {
+      for (const trial of c.trials) {
+        for (const score of trial.scores) {
+          if (score.findings) {
+            collected.push(...score.findings);
+          }
+        }
+      }
+    }
+  }
+  return collected;
 }
 
 export function generateReportMarkdown(report: ReportV1): string {
@@ -46,15 +71,19 @@ export function generateReportMarkdown(report: ReportV1): string {
     );
   }
 
-  if (report.findings.length > 0) {
+  const allFindings = collectReportFindings(report);
+  if (allFindings.length > 0) {
+    const errCount = allFindings.filter((f) => f.severity === "error").length;
+    const warnCount = allFindings.filter((f) => f.severity === "warning").length;
+    const infoCount = allFindings.filter((f) => f.severity === "info").length;
     lines.push("");
     lines.push(
-      `### Security & Integrity Findings (${report.findings.length} total: ${report.summary.findingsBySeverity.error} error, ${report.summary.findingsBySeverity.warning} warning, ${report.summary.findingsBySeverity.info} info)`
+      `### Security & Integrity Findings (${allFindings.length} total: ${errCount} error, ${warnCount} warning, ${infoCount} info)`
     );
     lines.push("");
     lines.push("| Severity | Rule | Location | Message |");
     lines.push("| :--- | :--- | :--- | :--- |");
-    for (const finding of report.findings.slice(0, 15)) {
+    for (const finding of allFindings.slice(0, 15)) {
       const location =
         [finding.suite, finding.caseName].filter(Boolean).join(" / ") ||
         finding.file ||
@@ -81,11 +110,16 @@ export function generateCassetteMarkdown(cassette: CassetteV1): string {
     totalCost += item.usage?.costUsd ?? 0;
   }
 
+  const rulesSummary =
+    cassette.scrubbing.rulesApplied.length > 0
+      ? cassette.scrubbing.rulesApplied.map((r) => escapeCell(r)).join(", ")
+      : "none";
+
   const lines: string[] = [
     `## 📼 evalvcr Cassette Summary: \`${escapeCell(cassette.name)}\``,
     "",
     `- **Schema:** \`${escapeCell(cassette.schemaVersion)}\` | **Runtime:** \`${escapeCell(cassette.runtime.language)} ${escapeCell(cassette.runtime.sdkVersion)}\``,
-    `- **Interactions:** ${cassette.interactions.length} | **Scrubbed Secrets/PII:** ${cassette.scrubbing.redactedCount} (${cassette.scrubbing.rulesApplied.join(", ") || "none"})`,
+    `- **Interactions:** ${cassette.interactions.length} | **Scrubbed Secrets/PII:** ${cassette.scrubbing.redactedCount} (${rulesSummary})`,
     `- **Tokens & Cost:** ${totalTokens.toLocaleString("en-US")} tokens · ${formatCost(totalCost)}`,
     "",
     "| # | Kind | Provider | Target / Method | Duration | Scrubbed |",
@@ -127,7 +161,7 @@ export function generateDriftMarkdown(
       entry.diffs.length > 0
         ? entry.diffs
             .slice(0, 3)
-            .map((d) => `\`${d.path}\``)
+            .map((d) => `\`${escapeCell(d.path)}\``)
             .join(", ")
         : "exact fingerprint match";
     lines.push(

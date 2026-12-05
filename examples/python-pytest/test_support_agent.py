@@ -1,11 +1,48 @@
 # examples/python-pytest/test_support_agent.py
-# language: Python >= 3.10 | pure stdlib offline VCR replay demo
+# language: Python >= 3.10 | pure stdlib offline VCR replay demo + pytest11 plugin example
 
 from __future__ import annotations
 
 import tempfile
+from pathlib import Path
 
 from evalvcr import CassetteVCR, secret_leak_guard, tool_call_accuracy
+
+try:
+    import pytest
+except ImportError:  # pragma: no cover - allows standalone `python test_support_agent.py`
+    pytest = None  # type: ignore[assignment]
+
+
+def _order_request() -> dict[str, object]:
+    return {
+        "method": "POST",
+        "target": "mcp://orders-mcp",
+        "mcp": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "transport": "stdio",
+            "params": {"name": "lookup_order", "arguments": {"orderId": "ORD-94821"}},
+        },
+    }
+
+
+def _order_response() -> dict[str, object]:
+    return {
+        "response": {
+            "mcp": {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "orderId": "ORD-94821",
+                    "status": "delivered",
+                    "amountUsd": 49,
+                    "eligibleForRefund": True,
+                },
+            }
+        }
+    }
 
 
 def test_deterministic_offline_replay() -> None:
@@ -15,28 +52,8 @@ def test_deterministic_offline_replay() -> None:
             recorded = vcr.interact(
                 kind="mcp.stdio",
                 provider="orders-mcp",
-                request={
-                    "method": "POST",
-                    "target": "mcp://orders-mcp/tools/call",
-                    "mcp": {
-                        "jsonrpc": "2.0",
-                        "method": "tools/call",
-                        "transport": "stdio",
-                        "params": {"name": "lookup_order", "arguments": {"orderId": "ORD-94821"}},
-                    },
-                },
-                execute=lambda: {
-                    "response": {
-                        "status": 200,
-                        "mcp": {
-                            "result": {
-                                "orderId": "ORD-94821",
-                                "status": "delivered",
-                                "eligibleForRefund": True,
-                            }
-                        },
-                    }
-                },
+                request=_order_request(),
+                execute=_order_response,
             )
 
         # 2. Replay strictly in CI (zero network / execute callback never invoked)
@@ -47,16 +64,7 @@ def test_deterministic_offline_replay() -> None:
             replayed = vcr.interact(
                 kind="mcp.stdio",
                 provider="orders-mcp",
-                request={
-                    "method": "POST",
-                    "target": "mcp://orders-mcp/tools/call",
-                    "mcp": {
-                        "jsonrpc": "2.0",
-                        "method": "tools/call",
-                        "transport": "stdio",
-                        "params": {"name": "lookup_order", "arguments": {"orderId": "ORD-94821"}},
-                    },
-                },
+                request=_order_request(),
                 execute=_must_not_run,
             )
 
@@ -70,6 +78,52 @@ def test_deterministic_offline_replay() -> None:
         sec = secret_leak_guard()({"output": "Order ORD-94821 is eligible for a full refund."})
         assert acc["passed"] is True and acc["score"] == 1.0
         assert sec["passed"] is True and sec["score"] == 1.0
+
+
+if pytest is not None:
+
+    @pytest.mark.evalvcr(
+        cassette="support-agent-mcp--refund-lookup-and-reply",
+        cassette_dir=str(Path(__file__).resolve().parents[1] / "ts-agent-eval" / "cassettes"),
+        mode="strict",
+    )
+    def test_cross_language_ts_cassette_replay(evalvcr_cassette: CassetteVCR) -> None:
+        """Replay a multi-step cassette recorded by TypeScript strictly inside Python pytest."""
+
+        def _must_not_run() -> dict[str, object]:
+            raise AssertionError("Cross-language strict replay must never call live transport")
+
+        mcp_replayed = evalvcr_cassette.interact(
+            kind="mcp.stdio",
+            provider="orders-mcp",
+            request=_order_request(),
+            execute=_must_not_run,
+        )
+        result = mcp_replayed["response"]["mcp"]["result"]
+        assert result["orderId"] == "ORD-94821"
+        assert result["eligibleForRefund"] is True
+
+        llm_replayed = evalvcr_cassette.interact(
+            kind="llm.chat",
+            provider="openai",
+            request={
+                "method": "doGenerate",
+                "target": "ai-sdk://openai/gpt-4o-mini",
+                "body": {
+                    "prompt": (
+                        "Customer question: Can I get a refund on order ORD-94821?\n"
+                        'Order context: {"orderId":"ORD-94821","status":"delivered","amountUsd":49,"eligibleForRefund":true}'
+                    )
+                },
+                "sdk": {
+                    "adapter": "vercel-ai",
+                    "model": "gpt-4o-mini",
+                    "operation": "doGenerate",
+                },
+            },
+            execute=_must_not_run,
+        )
+        assert "ORD-94821" in llm_replayed["response"]["sdk"]["text"]
 
 
 if __name__ == "__main__":

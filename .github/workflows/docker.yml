@@ -3,11 +3,11 @@ name: Docker
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional semver tag (e.g. v0.1.1) to build and push to GHCR and Docker Hub. Leave blank for dry-run."
+        description: "Optional semver tag (e.g. v0.1.2) to build and push to GHCR and Docker Hub. Leave blank for dry-run."
         required: false
         default: ""
         type: string
@@ -24,7 +24,7 @@ jobs:
       packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Resolve push mode and release tags
         id: mode
@@ -34,14 +34,18 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
+          set -euo pipefail
+          SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="${REF_NAME#v}"
+            [[ "$TAG" =~ $SEMVER_RE ]] || { echo "Invalid semver tag: $REF_NAME" >&2; exit 1; }
             echo "should_push=true" >> "$GITHUB_OUTPUT"
             echo "semver_tag=${TAG}" >> "$GITHUB_OUTPUT"
             echo "minor_tag=$(echo "$TAG" | awk -F. '{if (NF>=2) print $1"."$2}')" >> "$GITHUB_OUTPUT"
             echo "is_prerelease=$(echo "$REF_NAME" | grep -q '-' && echo true || echo false)" >> "$GITHUB_OUTPUT"
           elif [ -n "$INPUT_TAG" ]; then
             TAG="${INPUT_TAG#v}"
+            [[ "$TAG" =~ $SEMVER_RE ]] || { echo "Invalid semver release_tag: $INPUT_TAG" >&2; exit 1; }
             echo "should_push=true" >> "$GITHUB_OUTPUT"
             echo "semver_tag=${TAG}" >> "$GITHUB_OUTPUT"
             echo "minor_tag=$(echo "$TAG" | awk -F. '{if (NF>=2) print $1"."$2}')" >> "$GITHUB_OUTPUT"
@@ -57,11 +61,28 @@ jobs:
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build single-arch image for smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: evalvcr-smoke:test
+          cache-from: type=gha
+
+      - name: Smoke-test container CLI and symlink binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm evalvcr-smoke:test --version | grep -E "^evalvcr [0-9]+\.[0-9]+\.[0-9]+"
+          docker run --rm evalvcr-smoke:test --help | grep -q "evalvcr run"
+          docker run --rm --entrypoint /usr/local/bin/evalvcr evalvcr-smoke:test --version | grep -E "^evalvcr [0-9]+\.[0-9]+\.[0-9]+"
 
       - name: Log in to GitHub Container Registry
         if: steps.mode.outputs.should_push == 'true'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -82,14 +103,14 @@ jobs:
 
       - name: Log in to Docker Hub
         if: steps.mode.outputs.should_push == 'true' && steps.dockerhub.outputs.enabled == 'true'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Extract Docker metadata (GHCR)
         id: meta-ghcr
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
@@ -101,7 +122,7 @@ jobs:
       - name: Extract Docker metadata (Docker Hub)
         id: meta-dockerhub
         if: steps.mode.outputs.should_push == 'true' && steps.dockerhub.outputs.enabled == 'true'
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ vars.DOCKERHUB_IMAGE || 'evalvcr/evalvcr' }}
           tags: |
@@ -110,8 +131,8 @@ jobs:
             type=raw,value=latest,enable=${{ steps.mode.outputs.should_push == 'true' && steps.mode.outputs.is_prerelease == 'false' }}
             type=sha
 
-      - name: Build and push image
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -122,3 +143,50 @@ jobs:
           labels: ${{ steps.meta-ghcr.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Sync Docker Hub repository description and README
+        if: steps.mode.outputs.should_push == 'true' && steps.dockerhub.outputs.enabled == 'true'
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'evalvcr/evalvcr' }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            async function main() {
+              const raw = fs.readFileSync("packages/core/README.md", "utf8");
+              const loginRes = await fetch("https://hub.docker.com/v2/users/login/", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  username: process.env.DOCKERHUB_USERNAME,
+                  password: process.env.DOCKERHUB_TOKEN,
+                }),
+              });
+              if (!loginRes.ok) {
+                console.log(`::warning::Docker Hub login for README sync returned HTTP ${loginRes.status}`);
+                return;
+              }
+              const { token } = await loginRes.json();
+              const patchRes = await fetch(`https://hub.docker.com/v2/repositories/${process.env.DOCKERHUB_IMAGE}/`, {
+                method: "PATCH",
+                headers: {
+                  "content-type": "application/json",
+                  authorization: `JWT ${token}`,
+                },
+                body: JSON.stringify({
+                  description: "Local-first AI-agent & MCP evaluation and deterministic VCR cassette testing CLI",
+                  full_description: raw.slice(0, 24000),
+                }),
+              });
+              if (!patchRes.ok) {
+                console.log(`::warning::Docker Hub README sync returned HTTP ${patchRes.status}`);
+                return;
+              }
+              console.log(`Synced Docker Hub overview for ${process.env.DOCKERHUB_IMAGE} (${raw.length} chars).`);
+            }
+            main().catch((err) => {
+              console.log(`::warning::Docker Hub README sync failed: ${err.message}`);
+            });
+          '

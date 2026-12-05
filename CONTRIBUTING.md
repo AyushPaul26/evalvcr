@@ -1,7 +1,8 @@
 # Contributing to `evalvcr`
 
 Thank you for contributing to `evalvcr`! We welcome bug fixes, deterministic
-scorers, SDK/MCP interceptors, Python parity improvements, and docs updates.
+scorers, SDK/MCP interceptors, Python parity improvements, Playground UI
+enhancements, and documentation updates.
 
 ## Development Setup
 
@@ -10,12 +11,14 @@ git clone https://github.com/evalvcr/evalvcr.git
 cd evalvcr
 pnpm install
 pnpm run ci
+pnpm demo
 ```
 
-For Python (`>= 3.10`, zero runtime dependencies):
+For Python (`>= 3.10`, zero required runtime dependencies):
 
 ```bash
 PYTHONPATH=python/evalvcr/src python -m unittest discover -s python/evalvcr/tests -t python/evalvcr/tests -v
+PYTHONPATH=python/evalvcr/src pytest -p evalvcr.pytest_plugin python/evalvcr/tests examples/python-pytest/test_support_agent.py -v
 ```
 
 For the GitHub Action helper scripts:
@@ -26,10 +29,10 @@ node --test action/test/action.test.mjs
 
 ---
 
-## 5-Minute Guide: Contribute a New Atomic Scorer
+## Guide: Contribute a New Atomic Scorer
 
-Scorers in `@evalvcr/scorers` follow a strict **1-file-per-scorer, 40–80 line**
-atomic design with zero external runtime dependencies.
+Scorers in `@evalvcr/scorers` are small, focused, single-file modules with zero
+external runtime dependencies.
 
 ### Step 1: Create `packages/scorers/src/scorers/<your-scorer>.ts`
 
@@ -47,17 +50,21 @@ export interface RegexMatchOptions {
   name?: string;
 }
 
-export function regexMatch(options: RegexMatchOptions): Scorer<unknown, string> {
-  return createScorer<unknown, string>({
+export function regexMatch(options: RegexMatchOptions): Scorer {
+  const safePattern = new RegExp(
+    options.pattern.source,
+    options.pattern.flags.replace(/[gy]/g, "")
+  );
+  return createScorer({
     name: options.name ?? "regexMatch",
     description: "Checks whether the output matches a deterministic regular expression.",
     scorer({ output }) {
       const text = typeof output === "string" ? output : JSON.stringify(output ?? "");
-      const matched = options.pattern.test(text);
+      const matched = safePattern.test(text);
       return {
         score: matched ? 1 : 0,
         passed: matched,
-        metadata: { pattern: options.pattern.source },
+        metadata: { pattern: safePattern.source },
       };
     },
   });
@@ -87,7 +94,7 @@ pnpm run ci
 ```
 
 Check out [`.github/ISSUE_TEMPLATE/good_first_issue_scorer.yml`](.github/ISSUE_TEMPLATE/good_first_issue_scorer.yml)
-or search `good first issue` issues for ready-to-claim scorer ideas.
+or browse open `good first issue` issues for ideas.
 
 ---
 

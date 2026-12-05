@@ -20,6 +20,7 @@ import type {
   VCRInteractionInput,
   VCRMode,
 } from "./types.js";
+import { EVALVCR_VERSION } from "./version.js";
 
 export interface VCREngineOptions {
   name: string;
@@ -192,7 +193,7 @@ export class VCREngine implements VCRController {
     this.mode = options.mode ?? "replay";
     this.scrubEnabled = options.scrub ?? true;
     this.allowFallbackMatch = options.allowFallbackMatch ?? false;
-    this.sdkVersion = options.sdkVersion ?? "0.1.1";
+    this.sdkVersion = options.sdkVersion ?? EVALVCR_VERSION;
     this.metadata = options.metadata;
 
     const cassetteDir = options.cassetteDir ?? ".evalvcr/cassettes";

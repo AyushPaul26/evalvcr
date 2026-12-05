@@ -27,6 +27,8 @@ LABEL org.opencontainers.image.title="evalvcr"
 LABEL org.opencontainers.image.description="Local-first AI-agent & MCP evaluation and deterministic VCR cassette testing suite"
 LABEL org.opencontainers.image.licenses="MIT"
 LABEL org.opencontainers.image.source="https://github.com/evalvcr/evalvcr"
+LABEL org.opencontainers.image.documentation="https://evalvcr.mintlify.site"
+LABEL org.opencontainers.image.url="https://evalvcr.vercel.app"
 
 RUN addgroup -S evalvcr && adduser -S -G evalvcr evalvcr
 

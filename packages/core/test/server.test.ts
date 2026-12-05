@@ -82,7 +82,41 @@ describe("server", () => {
 
       const htmlRes = await fetch(`${handle.url}/`);
       expect(htmlRes.status).toBe(200);
-      expect(await htmlRes.text()).toContain("evalvcr");
+      expect(htmlRes.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      expect(htmlRes.headers.get("x-frame-options")).toBe("DENY");
+      expect(htmlRes.headers.get("x-content-type-options")).toBe("nosniff");
+      const htmlText = await htmlRes.text();
+      expect(htmlText).toContain("evalvcr");
+      expect(htmlText).toContain("Security &amp; Integrity Findings");
+
+      // DNS-rebinding Host protection via raw HTTP request
+      const { request: httpRequest } = await import("node:http");
+      const forgedHostStatus = await new Promise<number>((resolveStatus, rejectErr) => {
+        const req = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port: handle.port,
+            path: "/api/health",
+            method: "GET",
+            headers: { host: "evil-rebind.example.com" },
+          },
+          (res) => {
+            res.resume();
+            resolveStatus(res.statusCode ?? 0);
+          }
+        );
+        req.on("error", rejectErr);
+        req.end();
+      });
+      expect(forgedHostStatus).toBe(403);
+
+      // Malformed URL encoding returns 400 (never 500)
+      const badEncoding = await fetch(`${handle.url}/api/cassettes/%E0%A4%A`);
+      expect(badEncoding.status).toBe(400);
+
+      // Path traversal attempt is safely rejected with 404
+      const traversal = await fetch(`${handle.url}/api/cassettes/..%2F..%2Fpackage.json`);
+      expect(traversal.status).toBe(404);
 
       const healthRes = await fetch(`${handle.url}/api/health`);
       expect(healthRes.status).toBe(200);

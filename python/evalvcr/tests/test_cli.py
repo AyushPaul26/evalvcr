@@ -31,6 +31,13 @@ def _run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess
 
 
 class TestCLI(unittest.TestCase):
+    def test_version_flag_matches_pyproject(self) -> None:
+        pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+        proc = _run_cli("--version")
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        version = proc.stdout.strip().removeprefix("evalvcr ")
+        self.assertIn(f'version = "{version}"', pyproject)
+
     def test_missing_path_returns_exit_2_without_traceback(self) -> None:
         proc = _run_cli("inspect", "./definitely-not-existing-path.json")
         self.assertEqual(proc.returncode, 2)

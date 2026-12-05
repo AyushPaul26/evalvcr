@@ -56,6 +56,7 @@ async function main() {
     prNumber,
     token,
     body,
+    apiUrl: process.env.GITHUB_API_URL || "https://api.github.com",
   });
 
   console.log(`evalvcr action PR comment: ${result.action}`);

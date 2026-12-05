@@ -7,7 +7,10 @@ import json
 import platform
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+
+from evalvcr._version import __version__
 
 from evalvcr.scrub import scrub_text
 
@@ -196,7 +199,14 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
                 "defaultConfiguration": {"level": level},
             }
 
-        uri = str(finding.get("file") or "evalvcr.report.json")
+        raw_file = str(finding.get("file") or "evalvcr.report.json").strip()
+        try:
+            p = Path(raw_file)
+            if p.is_absolute():
+                raw_file = str(p.relative_to(Path.cwd()))
+        except ValueError:
+            pass
+        uri = raw_file.replace("\\", "/").lstrip("./") or "evalvcr.report.json"
         msg_text = str(finding.get("message", ""))
         if finding.get("evidence"):
             msg_text = f"{msg_text} (evidence: {finding['evidence']})"
@@ -224,7 +234,7 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
                 "tool": {
                     "driver": {
                         "name": "evalvcr",
-                        "version": "0.1.0",
+                        "version": __version__,
                         "informationUri": "https://github.com/evalvcr/evalvcr",
                         "rules": list(rules_by_id.values()),
                     }

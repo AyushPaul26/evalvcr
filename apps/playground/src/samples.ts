@@ -11,12 +11,12 @@ export const SAMPLE_CASSETTE_MCP_LLM: CassetteV1 = {
   updatedAt: "2026-12-05T17:10:02.420Z",
   runtime: {
     language: "typescript",
-    sdkVersion: "0.1.0",
-    nodeVersion: "v24.11.0",
+    sdkVersion: "0.1.2",
+    nodeVersion: "v22.12.0",
   },
   scrubbing: {
     enabled: true,
-    redactedCount: 3,
+    redactedCount: 4,
     rulesApplied: ["headers", "bearer-token", "email"],
   },
   metadata: {
@@ -216,8 +216,8 @@ export const SAMPLE_DRIFT_PAIR: DriftPairPayload = {
     updatedAt: "2026-12-05T16:40:01.000Z",
     runtime: {
       language: "typescript",
-      sdkVersion: "0.1.0",
-      nodeVersion: "v24.11.0",
+      sdkVersion: "0.1.2",
+      nodeVersion: "v22.12.0",
     },
     scrubbing: {
       enabled: true,
@@ -291,6 +291,7 @@ export const SAMPLE_DRIFT_PAIR: DriftPairPayload = {
           },
         },
         usage: { inputTokens: 180, outputTokens: 32, totalTokens: 212, costUsd: 0.0004 },
+        scrubbedFields: ["request.headers.authorization"],
       },
     ],
   },
@@ -302,7 +303,7 @@ export const SAMPLE_DRIFT_PAIR: DriftPairPayload = {
     updatedAt: "2026-12-05T17:15:01.000Z",
     runtime: {
       language: "python",
-      sdkVersion: "0.1.0",
+      sdkVersion: "0.1.2",
       pythonVersion: "3.12.4",
     },
     scrubbing: {
@@ -377,6 +378,7 @@ export const SAMPLE_DRIFT_PAIR: DriftPairPayload = {
           },
         },
         usage: { inputTokens: 185, outputTokens: 41, totalTokens: 226, costUsd: 0.0019 },
+        scrubbedFields: ["request.headers.authorization"],
       },
       {
         seq: 2,
@@ -408,7 +410,7 @@ export const SAMPLE_REPORT_WITH_FINDINGS: ReportV1 = {
   mode: "strict",
   runtime: {
     language: "typescript",
-    version: "0.1.0",
+    version: "0.1.2",
     branch: "feat/mcp-support-v2",
     gitSha: "4c9a12e",
   },
@@ -759,7 +761,7 @@ export const SAMPLE_REPORT_PASSING: ReportV1 = {
   mode: "replay",
   runtime: {
     language: "python",
-    version: "0.1.0",
+    version: "0.1.2",
     branch: "main",
     gitSha: "9d21f0b",
   },
@@ -878,9 +880,19 @@ export const SAMPLE_REPORT_PASSING: ReportV1 = {
                   name: "anthropic claude-sonnet-4-5",
                   kind: "llm",
                   startMs: 14,
-                  durationMs: 410,
+                  durationMs: 360,
                   status: "ok",
                   attributes: { totalTokens: 410, costUsd: 0.0017 },
+                },
+                {
+                  spanId: "py-tool-2",
+                  parentSpanId: "py-llm-2",
+                  name: "tool: fetch_issue",
+                  kind: "tool",
+                  startMs: 382,
+                  durationMs: 74,
+                  status: "ok",
+                  attributes: { issueNumber: 42, status: "open" },
                 },
               ],
               usage: {
@@ -913,27 +925,27 @@ export interface SamplePreset {
 
 export const SAMPLE_PRESETS: SamplePreset[] = [
   {
-    id: "report-findings",
-    title: "Report v1 · Findings & Traces",
-    subtitle: "Failed strict run with MCP spans & 3 security findings",
-    payload: SAMPLE_REPORT_WITH_FINDINGS,
-  },
-  {
-    id: "drift-pair",
-    title: "Strict Replay Drift Pair",
-    subtitle: "Expected vs Actual cassette diff (model + args + extra HTTP call)",
-    payload: SAMPLE_DRIFT_PAIR,
+    id: "report-passing",
+    title: "Passing Run",
+    subtitle: "Clean 96.3% passing strict replay run with MCP, LLM & tool spans",
+    payload: SAMPLE_REPORT_PASSING,
   },
   {
     id: "cassette-mcp",
-    title: "Cassette v1 · MCP + LLM",
+    title: "MCP + LLM Trace",
     subtitle: "Scrubbed stdio MCP tool calls & Anthropic chat turns",
     payload: SAMPLE_CASSETTE_MCP_LLM,
   },
   {
-    id: "report-passing",
-    title: "Report v1 · Passing (Python)",
-    subtitle: "Clean 96.3% passing run for green PR badge export",
-    payload: SAMPLE_REPORT_PASSING,
+    id: "report-findings",
+    title: "Security Fail Demo",
+    subtitle: "Failed strict run showcasing 3 SARIF security guard findings",
+    payload: SAMPLE_REPORT_WITH_FINDINGS,
+  },
+  {
+    id: "drift-pair",
+    title: "Replay Drift Demo",
+    subtitle: "Expected vs Actual cassette diff (model + args + extra HTTP call)",
+    payload: SAMPLE_DRIFT_PAIR,
   },
 ];

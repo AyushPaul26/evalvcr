@@ -11,34 +11,47 @@ npm install -D evalvcr @evalvcr/scorers
 
 ## Write an Evaluation Suite
 
-Create `evals/support-agent.eval.mjs` (or `.ts` on Node `>= 22.6`):
+Create `evals/support-agent.eval.mjs` (or `.ts` on Node `>= 22.6`). Keep `mode` unset inside `defineEval(...)` so `--mode auto` records locally and `--mode strict` enforces CI cleanly:
 
 ```js
 import { defineEval, wrapAnthropic } from "evalvcr";
 import { contains, piiLeakGuard, toolCallAccuracy } from "@evalvcr/scorers";
 
+// Replace with `new Anthropic()` from `@anthropic-ai/sdk` when recording live
+const demoAnthropicClient = {
+  messages: {
+    async create({ messages }) {
+      const prompt = String(messages?.[0]?.content ?? "");
+      return {
+        content: [{ type: "text", text: `Order ORD-1042 is out for delivery (${prompt}).` }],
+        usage: { input_tokens: 42, output_tokens: 18 },
+      };
+    },
+  },
+};
+
 defineEval("support-agent", {
-  mode: "auto",
   scoreThreshold: 0.8,
   trialCount: 1,
   data: [
     {
       name: "refund policy lookup",
-      input: "Where is order #1042?",
+      input: "Where is order #ORD-1042?",
       expected: {
         toolCalls: [{ name: "lookup_order" }],
       },
     },
   ],
   scorers: [
-    contains({ substrings: ["order"] }),
+    contains({ substrings: ["ORD-1042"] }),
     toolCallAccuracy(),
     piiLeakGuard(),
   ],
   async task(input, ctx) {
-    const client = wrapAnthropic(myAnthropicClient, ctx.vcr);
+    const client = wrapAnthropic(demoAnthropicClient, ctx.vcr);
     const msg = await client.messages.create({
       model: "claude-sonnet-4-5",
+      max_tokens: 256,
       messages: [{ role: "user", content: input }],
     });
     return {
@@ -55,9 +68,11 @@ defineEval("support-agent", {
 # Record on first run, replay on subsequent runs
 npx evalvcr run ./evals --mode auto
 
-# Enforce strict replay in CI
+# Enforce strict sequence + SHA-256 fingerprint matching in CI
 npx evalvcr run ./evals --mode strict --fail-on error
 
-# Launch the local Web UI
+# Launch the hardened local Web UI
 npx evalvcr serve --host 127.0.0.1 --port 4310
 ```
+
+Want a runnable offline MCP + LLM repo demo with checked-in cassettes? Clone [evalvcr/evalvcr](https://github.com/evalvcr/evalvcr/tree/main/examples) and run `pnpm demo`, or drop any generated `.evalvcr.json` / `report.json` into the [Interactive Playground](https://evalvcr.vercel.app).

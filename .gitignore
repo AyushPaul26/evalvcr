@@ -2,6 +2,11 @@ Scope.md
 docs/manual-checklist-vi.md
 docs/marketing/
 docs/research/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
 node_modules/
 dist/
 packages/*/dist/
@@ -13,6 +18,7 @@ coverage/
 .evalvcr/*.db
 .evalvcr/*.db-*
 .evalvcr/history.json
+.evalvcr/demo/
 __pycache__/
 python/**/__pycache__/
 *.egg-info/

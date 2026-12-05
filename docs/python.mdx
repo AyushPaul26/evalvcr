@@ -8,6 +8,8 @@ description: "Pure-Python stdlib VCR engine, pytest11 plugin, and cross-language
 ## Install
 
 ```bash
+pip install "evalvcr[pytest]"
+# Or pure stdlib without pytest:
 pip install evalvcr
 ```
 
@@ -16,15 +18,16 @@ pip install evalvcr
 `evalvcr` registers a `pytest11` entry point exposing:
 
 - CLI options: `--evalvcr-mode` (default `replay`) and `--evalvcr-cassette-dir` (default `.evalvcr/cassettes`)
-- Marker: `@pytest.mark.evalvcr(mode="auto", cassette="my-case")`
+- Marker: `@pytest.mark.evalvcr(cassette="my-case")` (omit `mode` so CLI flags control `auto` locally vs `strict` in CI)
 - Fixture: `evalvcr_cassette` (yields `CassetteVCR`, saves on teardown in `record`/`auto`, and runs `verify_complete()` in `strict` mode)
 
 ```python
 import pytest
-from evalvcr import exact_match
+from evalvcr import CassetteVCR, exact_match
 
-@pytest.mark.evalvcr(mode="auto", cassette="weather-lookup")
-def test_weather(evalvcr_cassette):
+
+@pytest.mark.evalvcr(cassette="weather-lookup")
+def test_weather(evalvcr_cassette: CassetteVCR) -> None:
     res = evalvcr_cassette.interact(
         kind="llm.chat",
         provider="openai",
@@ -34,10 +37,20 @@ def test_weather(evalvcr_cassette):
     assert exact_match()({"output": res["response"]["sdk"]["text"], "expected": "28C Sunny"})["score"] == 1.0
 ```
 
-## Using the Python CLI
+Record once locally and enforce strict replay in CI:
 
 ```bash
-python -m evalvcr run ./evals --mode replay
+pytest --evalvcr-mode=auto --evalvcr-cassette-dir=.evalvcr/cassettes
+pytest --evalvcr-mode=strict --evalvcr-cassette-dir=.evalvcr/cassettes
+```
+
+## Using the Python CLI
+
+Run `define_eval(...)` suites or inspect/scrub/export artifacts directly:
+
+```bash
+evalvcr --version
+python -m evalvcr run ./evals --mode strict
 python -m evalvcr inspect .evalvcr/cassettes/weather-lookup.evalvcr.json
 python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --write
 python -m evalvcr export report.json --format sarif --output evalvcr.sarif
@@ -45,4 +58,4 @@ python -m evalvcr export report.json --format sarif --output evalvcr.sarif
 
 ## Cross-Language Interoperability
 
-Because Python and TypeScript share UTF-16 code-unit JCS canonical JSON sorting, ASCII scrubbing order, and camelCase JSON fields, cassettes recorded in TypeScript replay strictly in Python and vice versa.
+Because Python and TypeScript share UTF-16 code-unit JCS canonical JSON sorting, ASCII scrubbing order, and camelCase JSON fields, cassettes recorded in TypeScript replay strictly in Python and vice versa. See [`examples/python-pytest/test_support_agent.py`](https://github.com/evalvcr/evalvcr/blob/main/examples/python-pytest/test_support_agent.py) for a live cross-language replay test.

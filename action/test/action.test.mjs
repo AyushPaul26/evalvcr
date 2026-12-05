@@ -2,14 +2,16 @@
 // language: JavaScript (ESM) | runtime: Node >= 20 | unit & subprocess tests for GitHub Action helpers
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  ACTION_EVALVCR_VERSION,
   PR_COMMENT_MARKER,
   computeOutputs,
   parseReport,
@@ -306,6 +308,141 @@ test("Action entry scripts execute cleanly via Node subprocesses", () => {
     );
     assert.equal(errRes.status, 1);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reportToSarif uses ACTION_EVALVCR_VERSION, normalizes paths, and includes evidence", () => {
+  const report = makeSampleReport({
+    runtime: { language: "typescript", version: "v22.12.0" },
+    findings: [
+      {
+        ruleId: "evalvcr/secret-leak",
+        severity: "error",
+        message: "Leaked credential",
+        file: join(process.cwd(), "evals", "agent.eval.ts"),
+        suite: "support",
+        caseName: "refund",
+        evidence: "token=[REDACTED]",
+        remediation: "Scrub headers.",
+      },
+    ],
+  });
+  const sarif = reportToSarif(report);
+  assert.equal(sarif.runs[0].tool.driver.version, ACTION_EVALVCR_VERSION);
+  assert.equal(
+    sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri,
+    "evals/agent.eval.ts"
+  );
+  assert.ok(sarif.runs[0].results[0].message.text.includes("Evidence: token=[REDACTED]"));
+  assert.equal(sarif.runs[0].results[0].properties.suite, "support");
+  assert.equal(sarif.runs[0].results[0].properties.caseName, "refund");
+});
+
+test("upsertStickyPrComment follows Link next pagination and respects custom apiUrl", async () => {
+  const requests = [];
+  const fetchImpl = async (url, init = {}) => {
+    requests.push({ url, method: init.method || "GET" });
+    if (!init.method || init.method === "GET") {
+      if (url.endsWith("page=2")) {
+        return {
+          ok: true,
+          headers: new Headers(),
+          json: async () => [{ id: 777, body: `prev\n${PR_COMMENT_MARKER}` }],
+        };
+      }
+      return {
+        ok: true,
+        headers: new Headers({
+          link: '<https://ghe.example.com/api/v3/repos/org/repo/issues/9/comments?per_page=100&page=2>; rel="next"',
+        }),
+        json: async () => [{ id: 1, body: "unrelated comment" }],
+      };
+    }
+    return { ok: true, headers: new Headers(), json: async () => ({ id: 777 }) };
+  };
+
+  const res = await upsertStickyPrComment({
+    repository: "org/repo",
+    prNumber: 9,
+    token: "tok",
+    body: `${PR_COMMENT_MARKER}\nPage 2 hit`,
+    apiUrl: "https://ghe.example.com/api/v3",
+    fetchImpl,
+  });
+  assert.equal(res.action, "updated");
+  assert.equal(res.commentId, 777);
+  assert.equal(requests.length, 3);
+  assert.equal(
+    requests[2].url,
+    "https://ghe.example.com/api/v3/repos/org/repo/issues/comments/777"
+  );
+});
+
+test("pr-comment.mjs posts sticky comment against GITHUB_API_URL in subprocess", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-pr-comment-"));
+  const seen = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      seen.push({ method: req.method, url: req.url, body });
+      res.setHeader("content-type", "application/json");
+      if (req.method === "GET") {
+        res.end(JSON.stringify([]));
+        return;
+      }
+      res.end(JSON.stringify({ id: 321 }));
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+
+  try {
+    const reportPath = join(dir, "report.json");
+    const eventPath = join(dir, "event.json");
+    writeFileSync(reportPath, JSON.stringify(makeSampleReport()), "utf8");
+    writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 42 } }), "utf8");
+
+    const proc = await new Promise((resolveProc, rejectProc) => {
+      const child = spawn(process.execPath, [join(ACTION_DIR, "pr-comment.mjs")], {
+        env: {
+          ...process.env,
+          REPORT_JSON: reportPath,
+          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_EVENT_PATH: eventPath,
+          GITHUB_REPOSITORY: "evalvcr/evalvcr",
+          GITHUB_TOKEN: "test-token",
+          GITHUB_API_URL: `http://127.0.0.1:${port}`,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => {
+        stdout += String(d);
+      });
+      child.stderr.on("data", (d) => {
+        stderr += String(d);
+      });
+      child.on("error", rejectProc);
+      child.on("close", (status) => resolveProc({ status, stdout, stderr }));
+    });
+    assert.equal(proc.status, 0, proc.stderr);
+    assert.ok(
+      proc.stdout.includes("evalvcr action PR comment: created"),
+      `Unexpected stdout: ${proc.stdout}`
+    );
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].method, "GET");
+    assert.equal(seen[1].method, "POST");
+    assert.ok(seen[1].url.endsWith("/repos/evalvcr/evalvcr/issues/42/comments"));
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
     rmSync(dir, { recursive: true, force: true });
   }
 });

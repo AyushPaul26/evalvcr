@@ -2,7 +2,7 @@
 // packages/core/src/cli.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | evalvcr CLI entrypoint
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { migrateEvalite } from "./migrate-evalite.js";
@@ -12,6 +12,7 @@ import { validateCassetteV1, validateReportV1 } from "./schemas.js";
 import { scrubCassette } from "./scrub.js";
 import { startServer } from "./server.js";
 import type { CassetteV1, FailOnLevel, ReportV1, VCRMode } from "./types.js";
+import { EVALVCR_VERSION } from "./version.js";
 
 const VALID_FORMATS = new Set<ReportFormat>([
   "pretty",
@@ -471,7 +472,7 @@ export async function runCli(argv: string[]): Promise<number> {
     const { command, positionals, flags } = parseCliArgs(argv);
 
     if (flags.get("version") === true) {
-      process.stdout.write("evalvcr 0.1.1\n");
+      process.stdout.write(`evalvcr ${EVALVCR_VERSION}\n`);
       return 0;
     }
 
@@ -509,9 +510,17 @@ export async function runCli(argv: string[]): Promise<number> {
   }
 }
 
+function resolveReal(filePath: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return resolve(filePath);
+  }
+}
+
 const isMainEntry =
   process.argv[1] !== undefined &&
-  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+  resolveReal(process.argv[1]) === resolveReal(fileURLToPath(import.meta.url));
 
 if (isMainEntry) {
   const code = await runCli(process.argv.slice(2));

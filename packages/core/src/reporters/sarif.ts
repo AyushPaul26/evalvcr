@@ -1,7 +1,23 @@
 // packages/core/src/reporters/sarif.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | SARIF 2.1.0 report formatter
 
+import { isAbsolute, relative } from "node:path";
 import type { FindingSeverity, ReportV1 } from "../types.js";
+import { EVALVCR_VERSION } from "../version.js";
+
+function normalizeSarifUri(rawFile?: string): string {
+  if (!rawFile || rawFile.trim().length === 0) {
+    return "evalvcr.report.json";
+  }
+  let target = rawFile.trim();
+  if (isAbsolute(target)) {
+    const rel = relative(process.cwd(), target);
+    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+      target = rel;
+    }
+  }
+  return target.replace(/\\/g, "/").replace(/^\.\//, "") || "evalvcr.report.json";
+}
 
 export interface SarifLog {
   $schema: string;
@@ -48,7 +64,7 @@ function mapSeverityToSarifLevel(
   return "note";
 }
 
-export function toSarif(report: ReportV1, version = "0.1.0"): SarifLog {
+export function toSarif(report: ReportV1, version = EVALVCR_VERSION): SarifLog {
   const rulesMap = new Map<
     string,
     {
@@ -88,7 +104,7 @@ export function toSarif(report: ReportV1, version = "0.1.0"): SarifLog {
         {
           physicalLocation: {
             artifactLocation: {
-              uri: finding.file || "evalvcr.report.json",
+              uri: normalizeSarifUri(finding.file),
             },
           },
         },

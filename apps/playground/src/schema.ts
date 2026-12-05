@@ -34,6 +34,27 @@ const VALID_REPORT_STATUSES: ReadonlySet<string> = new Set([
   "error",
 ]);
 
+const VALID_SPAN_KINDS: ReadonlySet<string> = new Set([
+  "eval",
+  "llm",
+  "mcp",
+  "http",
+  "tool",
+  "custom",
+]);
+
+const VALID_SPAN_STATUSES: ReadonlySet<string> = new Set(["ok", "error"]);
+
+const VALID_SEVERITIES: ReadonlySet<string> = new Set([
+  "info",
+  "warning",
+  "error",
+]);
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
 export type ValidationResult<T> =
   | { valid: true; data: T; errors: [] }
   | { valid: false; errors: string[] };
@@ -257,19 +278,113 @@ export function validateReportV1(input: unknown): ValidationResult<ReportV1> {
       "findingsCount",
     ];
     for (const key of requiredNums) {
-      if (typeof input.summary[key] !== "number") {
-        errors.push(`summary.${key} must be a number`);
+      if (!isFiniteNumber(input.summary[key])) {
+        errors.push(`summary.${key} must be a finite number`);
       }
     }
     if (!isRecord(input.summary.findingsBySeverity)) {
       errors.push("summary.findingsBySeverity must be an object");
+    } else {
+      for (const sev of ["error", "warning", "info"]) {
+        if (!isFiniteNumber(input.summary.findingsBySeverity[sev])) {
+          errors.push(`summary.findingsBySeverity.${sev} must be a finite number`);
+        }
+      }
     }
   }
   if (!Array.isArray(input.suites)) {
     errors.push("suites must be an array");
+  } else {
+    input.suites.forEach((suite, sIdx) => {
+      const sp = `suites[${sIdx}]`;
+      if (!isRecord(suite)) {
+        errors.push(`${sp} must be an object`);
+        return;
+      }
+      if (typeof suite.name !== "string" || suite.name.length === 0) {
+        errors.push(`${sp}.name must be a non-empty string`);
+      }
+      if (!isFiniteNumber(suite.threshold) || !isFiniteNumber(suite.averageScore) || !isFiniteNumber(suite.durationMs)) {
+        errors.push(`${sp} numeric metrics must be finite numbers`);
+      }
+      if (typeof suite.passed !== "boolean") {
+        errors.push(`${sp}.passed must be a boolean`);
+      }
+      if (!Array.isArray(suite.cases)) {
+        errors.push(`${sp}.cases must be an array`);
+        return;
+      }
+      suite.cases.forEach((c, cIdx) => {
+        const cp = `${sp}.cases[${cIdx}]`;
+        if (!isRecord(c)) {
+          errors.push(`${cp} must be an object`);
+          return;
+        }
+        if (typeof c.id !== "string" || typeof c.name !== "string") {
+          errors.push(`${cp}.id and ${cp}.name must be strings`);
+        }
+        if (typeof c.passed !== "boolean" || !isFiniteNumber(c.averageScore) || !isFiniteNumber(c.durationMs)) {
+          errors.push(`${cp} passed/averageScore/durationMs are invalid`);
+        }
+        if (!Array.isArray(c.trials)) {
+          errors.push(`${cp}.trials must be an array`);
+          return;
+        }
+        c.trials.forEach((t, tIdx) => {
+          const tp = `${cp}.trials[${tIdx}]`;
+          if (!isRecord(t)) {
+            errors.push(`${tp} must be an object`);
+            return;
+          }
+          if (!isFiniteNumber(t.trialIndex) || !isFiniteNumber(t.score) || !isFiniteNumber(t.durationMs) || typeof t.passed !== "boolean") {
+            errors.push(`${tp} trial metrics are invalid`);
+          }
+          if (!Array.isArray(t.scores)) {
+            errors.push(`${tp}.scores must be an array`);
+          }
+          if (!Array.isArray(t.traces)) {
+            errors.push(`${tp}.traces must be an array`);
+          } else {
+            t.traces.forEach((tr, trIdx) => {
+              const trp = `${tp}.traces[${trIdx}]`;
+              if (!isRecord(tr)) {
+                errors.push(`${trp} must be an object`);
+                return;
+              }
+              if (typeof tr.spanId !== "string" || typeof tr.name !== "string") {
+                errors.push(`${trp}.spanId and ${trp}.name must be strings`);
+              }
+              if (typeof tr.kind !== "string" || !VALID_SPAN_KINDS.has(tr.kind)) {
+                errors.push(`${trp}.kind is invalid`);
+              }
+              if (typeof tr.status !== "string" || !VALID_SPAN_STATUSES.has(tr.status)) {
+                errors.push(`${trp}.status must be "ok" or "error"`);
+              }
+              if (!isFiniteNumber(tr.startMs) || !isFiniteNumber(tr.durationMs)) {
+                errors.push(`${trp}.startMs and ${trp}.durationMs must be finite numbers`);
+              }
+            });
+          }
+        });
+      });
+    });
   }
   if (!Array.isArray(input.findings)) {
     errors.push("findings must be an array");
+  } else {
+    input.findings.forEach((f, fIdx) => {
+      const fp = `findings[${fIdx}]`;
+      if (!isRecord(f)) {
+        errors.push(`${fp} must be an object`);
+        return;
+      }
+      if (typeof f.ruleId !== "string" || typeof f.message !== "string" || typeof f.remediation !== "string") {
+        errors.push(`${fp} ruleId/message/remediation must be strings`);
+      }
+      if (typeof f.severity !== "string" || !VALID_SEVERITIES.has(f.severity)) {
+        errors.push(`${fp}.severity must be info|warning|error`);
+      }
+    });
   }
 
   if (errors.length > 0) {

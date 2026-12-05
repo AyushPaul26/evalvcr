@@ -24,37 +24,57 @@ function mapInteractionKind(
   return "http";
 }
 
-function computeSpanDepths(spans: TraceSpanV1[]): Map<string, number> {
+function orderSpansHierarchy(spans: TraceSpanV1[]): Array<{
+  span: TraceSpanV1;
+  depth: number;
+}> {
   const byId = new Map<string, TraceSpanV1>();
   for (const span of spans) {
     byId.set(span.spanId, span);
   }
-  const depths = new Map<string, number>();
 
-  const resolveDepth = (span: TraceSpanV1, visited: Set<string>): number => {
-    const cached = depths.get(span.spanId);
-    if (cached !== undefined) {
-      return cached;
+  const childrenByParent = new Map<string, TraceSpanV1[]>();
+  const roots: TraceSpanV1[] = [];
+
+  const sortedByTime = [...spans].sort((a, b) => a.startMs - b.startMs);
+  for (const span of sortedByTime) {
+    const parentId = span.parentSpanId;
+    if (!parentId || parentId === span.spanId || !byId.has(parentId)) {
+      roots.push(span);
+    } else {
+      const list = childrenByParent.get(parentId) ?? [];
+      list.push(span);
+      childrenByParent.set(parentId, list);
     }
-    if (!span.parentSpanId || visited.has(span.spanId)) {
-      depths.set(span.spanId, 0);
-      return 0;
-    }
-    const parent = byId.get(span.parentSpanId);
-    if (!parent) {
-      depths.set(span.spanId, 0);
-      return 0;
+  }
+
+  const ordered: Array<{ span: TraceSpanV1; depth: number }> = [];
+  const visited = new Set<string>();
+
+  const visit = (span: TraceSpanV1, depth: number) => {
+    if (visited.has(span.spanId)) {
+      return;
     }
     visited.add(span.spanId);
-    const depth = Math.min(8, resolveDepth(parent, visited) + 1);
-    depths.set(span.spanId, depth);
-    return depth;
+    ordered.push({ span, depth: Math.min(8, depth) });
+    const children = childrenByParent.get(span.spanId);
+    if (children) {
+      for (const child of children) {
+        visit(child, depth + 1);
+      }
+    }
   };
 
-  for (const span of spans) {
-    resolveDepth(span, new Set());
+  for (const root of roots) {
+    visit(root, 0);
   }
-  return depths;
+  // Handle any disconnected cyclic spans gracefully
+  for (const span of sortedByTime) {
+    if (!visited.has(span.spanId)) {
+      visit(span, 0);
+    }
+  }
+  return ordered;
 }
 
 export function buildTimelineFromReport(report: ReportV1): {
@@ -69,8 +89,8 @@ export function buildTimelineFromReport(report: ReportV1): {
   for (const suite of report.suites) {
     for (const c of suite.cases) {
       for (const trial of c.trials) {
-        const spans = [...trial.traces].sort((a, b) => a.startMs - b.startMs);
-        if (spans.length === 0) {
+        const orderedSpans = orderSpansHierarchy(trial.traces);
+        if (orderedSpans.length === 0) {
           entries.push({
             id: `${c.id}-t${trial.trialIndex}`,
             label: `${c.name} (trial #${trial.trialIndex + 1})`,
@@ -95,13 +115,14 @@ export function buildTimelineFromReport(report: ReportV1): {
           continue;
         }
 
-        const minStart = Math.min(...spans.map((s) => s.startMs));
+        const minStart = Math.min(...orderedSpans.map(({ span }) => span.startMs));
         const maxEnd = Math.max(
-          ...spans.map((s) => Math.max(0, s.startMs - minStart) + s.durationMs)
+          ...orderedSpans.map(
+            ({ span }) => Math.max(0, span.startMs - minStart) + span.durationMs
+          )
         );
-        const depths = computeSpanDepths(spans);
 
-        for (const span of spans) {
+        for (const { span, depth } of orderedSpans) {
           const attrs = span.attributes ?? {};
           const tokens =
             typeof attrs.totalTokens === "number"
@@ -116,7 +137,7 @@ export function buildTimelineFromReport(report: ReportV1): {
             label: span.name,
             sublabel: `${suite.name} / ${c.name} (trial #${trial.trialIndex + 1})`,
             kind: span.kind,
-            depth: depths.get(span.spanId) ?? 0,
+            depth,
             startMs: offsetCursor + Math.max(0, span.startMs - minStart),
             durationMs: span.durationMs,
             status: span.status,
@@ -152,6 +173,7 @@ export function buildTimelineFromCassette(cassette: CassetteV1): {
   let cursor = 0;
   let totalTokens = 0;
   let totalCostUsd = 0;
+  let sawLlmTurn = false;
 
   for (const interaction of cassette.interactions) {
     const tokens =
@@ -182,12 +204,23 @@ export function buildTimelineFromCassette(cassette: CassetteV1): {
       ? `${interaction.provider} · toolCalls: ${toolCallNames.join(", ")}`
       : `${interaction.provider} · ${interaction.kind}`;
 
+    const isMcp =
+      interaction.kind === "mcp.stdio" || interaction.kind === "mcp.http";
+    const isLlm =
+      interaction.kind === "llm.chat" || interaction.kind === "llm.responses";
+
+    // Only indent an MCP tool call when it follows an LLM turn; never emit an orphan guide on seq #0.
+    const depth = isMcp && sawLlmTurn ? 1 : 0;
+    if (isLlm) {
+      sawLlmTurn = true;
+    }
+
     entries.push({
       id: `seq-${interaction.seq}-${interaction.fingerprint.slice(0, 8)}`,
       label: labelParts.join(" "),
       sublabel,
       kind: mapInteractionKind(interaction.kind),
-      depth: interaction.kind === "mcp.stdio" || interaction.kind === "mcp.http" ? 1 : 0,
+      depth,
       startMs: cursor,
       durationMs: interaction.durationMs,
       status: hasError ? "error" : "ok",

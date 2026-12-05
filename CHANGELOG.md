@@ -3,10 +3,25 @@
 All notable changes to `evalvcr` are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-06
+
+### Added
+- **Playground CSV Export** ([#38](https://github.com/evalvcr/evalvcr/pull/38), thanks `@techkayacodes`): Added RFC-4180 client-side `Export CSV` button to the Waterfall toolbar with CWE-1236 spreadsheet formula-injection neutralization and dynamic artifact-scoped filenames.
+- **CLI `--version` Parity**: Unified version constant (`EVALVCR_VERSION` / `evalvcr._version` / `ACTION_EVALVCR_VERSION`) across TypeScript CLI, Python CLI (`evalvcr --version` / `-v`), SARIF driver metadata, and PEP 561 `py.typed` marker.
+- **Local Web UI (`evalvcr serve`) Findings & Traces**: Added Security & Integrity Findings rendering, per-trial trace span display, keyboard-accessible sidebar navigation, dark/light theme toggle, and inline SVG favicon.
+
+### Fixed
+- **Symlink CLI Execution (`evalvcr` bin)**: Resolved symlinks via `realpathSync` in `packages/core/src/cli.ts` so `npx evalvcr`, `node_modules/.bin/evalvcr`, composite GitHub Action runs, and Docker `/usr/local/bin/evalvcr` execute cleanly instead of exiting silently.
+- **Node 20 Compatibility**: Bounded `pnpm.overrides` (`nanoid: ^3.3.18`, `postcss: ^8.5.23`, `source-map-js: ^1.2.2`) so Node 20 environments never resolve Node-22-only `nanoid@6`.
+- **Playground Default Landing, Mobile UX & WCAG AA Contrast**: Changed initial landing sample to a clean **Passing Run** (96.3%) with nested `eval -> mcp -> llm -> tool` spans; fixed inline `<span>` stacking in waterfall rows, horizontal-scrolling mobile tabs, single-row mobile header, floating status toast, 1px CSS-grid hairlines, deep `validateReportV1()` validation, IME-safe search, full ARIA roles, and WCAG AA contrast across dark, light, and SVG badge themes.
+- **Local Server Hardening (`evalvcr serve`)**: Added strict CSP & security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`), loopback `Host` header DNS-rebinding guard, safe `relative()`/`isFile()` cassette resolution, `400` handling for malformed URL encoding, and bounded `/api/runs?limit=` queries.
+- **GitHub Action & Workflows**: Fixed SARIF driver version and repo-relative POSIX URIs, added `Link`-header pagination and `GITHUB_API_URL` support for sticky PR comments, hardened `action.yml` path handling and storage isolation, upgraded workflows to Node-24 SHA-pinned Actions + CodeQL v4, added Docker CLI smoke testing and automated Docker Hub README sync.
+- **Documentation & Examples**: Fixed `mode: "auto"` CLI override trap across Quick Starts, updated all npm/PyPI/Docker Hub/Mintlify links and absolute URLs in `packages/core/README.md`, added cross-language TS-cassette strict replay in Python `examples/python-pytest/`, and replaced dead contact email references.
+
 ## [0.1.1] - 2026-12-06
 
 ### Changed
-- **Local Web Inspector (`evalvcr serve`) & Playground UI**: Redesigned to a high-contrast Geist/Obsidian hairline layout with split-pane trace waterfall, syntax-highlighted JSON & `[REDACTED:...]` badge viewer, keyboard navigation, and zero external runtime dependencies.
+- **Playground UI & Local Web Inspector (`evalvcr serve`)**: Updated Playground to a split-pane trace waterfall with syntax-highlighted JSON, `[REDACTED:...]` markers, and keyboard navigation, and refreshed the `evalvcr serve` local dashboard layout with zero external runtime dependencies.
 - **Documentation & Examples**: Added offline runnable TypeScript (`pnpm demo`) and Python (`examples/python-pytest/`) examples and updated package READMEs with live Documentation and Playground links.
 - **Supply Chain & Provenance**: Enabled npm OIDC Trusted Publishing with SLSA provenance attestation across `evalvcr`, `@evalvcr/scorers`, and `@evalvcr/storage-neon`; pinned GitHub Actions to commit SHAs and Docker base image to immutable SHA-256 digest; added CodeQL SAST and Dependabot; resolved all devDependency advisories (`0` open alerts).
 
@@ -16,7 +31,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **VCR Cassette Engine (`evalvcr.cassette.v1`)**: `record`, `replay`, `auto`, and `strict` modes with JCS-aligned canonical JSON and SHA-256 interaction fingerprinting across TypeScript (`evalvcr`) and Python (`python/evalvcr`).
 - **Pre-Disk 7-Step Secret & PII Scrubber**: Deterministic ASCII redaction of auth headers, PEM keys, database URLs, API/Bearer tokens, SSNs, Luhn-validated payment cards, and email addresses prior to persistence and hashing.
 - **Native Interceptors**: MCP Client & Server (`stdio` and Streamable HTTP JSON-RPC 2.0), Vercel AI SDK (`doGenerate` + chunked `doStream`), Anthropic / Claude Agent SDK, OpenAI, and generic `fetch()`.
-- **14 Atomic Scorers (`@evalvcr/scorers`)**: Exact match, contains, JSON Schema, Levenshtein similarity, tool-call accuracy & order, latency & token cost budgets, cached `llmJudge`, and 5 deterministic security/integrity guards (`piiLeakGuard`, `promptInjectionGuard`, `sqlDestructiveGuard`, `secretLeakGuard`, `testIntegrityGuard`) emitting SARIF 2.1.0 findings with scrubbed evidence and actionable remediation.
+- **14 Atomic Scorers (`@evalvcr/scorers`)**: 13 deterministic scorers (exact match, contains, JSON Schema, Levenshtein similarity, tool-call accuracy & order, latency & token cost budgets, and 5 SARIF-ready security/integrity guards) plus cached `llmJudge`.
 - **Python Companion & `pytest11` Plugin**: Pure-Python (`>= 3.10`) stdlib package sharing byte-level Cassette v1 and Report v1 parity with TypeScript.
 - **Local Storage, CLI & Web UI (`evalvcr serve`)**: Zero-dependency `node:sqlite` (Node 22.5+) with JSON fallback (Node 20), plus optional `@evalvcr/storage-neon` PR-branch adapter.
 - **Evalite Migration Toolkit**: `evalvcr/evalite-compat` compatibility layer and `evalvcr migrate-evalite` (`--dry-run` / `--write`) codemod.

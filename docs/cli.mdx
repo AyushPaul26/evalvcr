@@ -33,7 +33,7 @@ evalvcr migrate-evalite [dir] [--dry-run|--write] [--native] [--format json|--js
 
 ## `evalvcr serve`
 
-Start the built-in zero-dependency local Web UI and JSON API.
+Start the built-in zero-dependency local Web UI and JSON API (binds to `127.0.0.1`, enforces loopback `Host` validation, CSP, and displays runs, trace spans, security findings, and cassettes).
 
 ```bash
 evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--cassette-dir <dir>]
@@ -63,6 +63,13 @@ Convert a saved `evalvcr.report.v1` JSON file into SARIF 2.1.0, Markdown, or JSO
 
 ```bash
 evalvcr export <report.json> --format <sarif|markdown|json> [--json] [--output <file>]
+```
+
+## Global Flags
+
+```bash
+evalvcr --version   # Print installed evalvcr CLI version (-v)
+evalvcr --help      # Print command reference (-h)
 ```
 
 ## Exit Codes

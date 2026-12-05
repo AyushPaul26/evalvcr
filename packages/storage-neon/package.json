@@ -1,6 +1,6 @@
 {
   "name": "@evalvcr/storage-neon",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Optional Neon Postgres PR-branch storage adapter for evalvcr",
   "type": "module",
   "license": "MIT",
@@ -10,7 +10,7 @@
     "url": "https://github.com/evalvcr/evalvcr.git",
     "directory": "packages/storage-neon"
   },
-  "homepage": "https://github.com/evalvcr/evalvcr#readme",
+  "homepage": "https://evalvcr.mintlify.site/ci-and-action",
   "bugs": {
     "url": "https://github.com/evalvcr/evalvcr/issues"
   },
@@ -30,7 +30,11 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "files": [
     "dist",
@@ -43,7 +47,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "evalvcr": "workspace:*"
+    "evalvcr": "workspace:^"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

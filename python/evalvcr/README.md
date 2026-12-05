@@ -1,6 +1,6 @@
 # `evalvcr` (Python Companion)
 
-Local-first AI-agent & MCP evaluation and deterministic VCR cassette testing suite — pure Python (`>= 3.10`, zero required external runtime dependencies) with a guarded `pytest11` plugin.
+Local-first AI-agent & MCP evaluation and deterministic VCR cassette testing suite — pure Python (`>= 3.10`, zero required external runtime dependencies) with an optional `pytest11` plugin.
 
 Shares exact byte-level `evalvcr.cassette.v1` and `evalvcr.report.v1` camelCase + JCS canonical JSON + SHA-256 parity with the TypeScript `evalvcr` packages so cassettes recorded in TypeScript replay strictly in Python and vice versa.
 
@@ -14,12 +14,14 @@ pip install "evalvcr[pytest]"
 
 ## Quick Start (`pytest`)
 
+Leave `mode` unset on the marker so `--evalvcr-mode=auto` records locally and `--evalvcr-mode=strict` enforces CI:
+
 ```python
 import pytest
 from evalvcr import CassetteVCR, exact_match
 
 
-@pytest.mark.evalvcr(mode="auto", cassette="weather-agent")
+@pytest.mark.evalvcr(cassette="weather-agent")
 def test_agent_replay(evalvcr_cassette: CassetteVCR) -> None:
     interaction = evalvcr_cassette.interact(
         kind="llm.chat",
@@ -31,15 +33,29 @@ def test_agent_replay(evalvcr_cassette: CassetteVCR) -> None:
     assert res["score"] == 1.0
 ```
 
+```bash
+pytest --evalvcr-mode=auto --evalvcr-cassette-dir=.evalvcr/cassettes
+pytest --evalvcr-mode=strict --evalvcr-cassette-dir=.evalvcr/cassettes
+```
+
 ## CLI
 
 ```bash
+evalvcr --version
 python -m evalvcr --help
-python -m evalvcr run ./evals --mode replay
+python -m evalvcr run ./evals --mode strict
 python -m evalvcr inspect .evalvcr/cassettes/demo.evalvcr.json
 python -m evalvcr scrub .evalvcr/cassettes/demo.evalvcr.json --write
 ```
 
+## Links
+
+- [Python & pytest Documentation](https://evalvcr.mintlify.site/python)
+- [Interactive Playground](https://evalvcr.vercel.app)
+- [TypeScript npm Package](https://www.npmjs.com/package/evalvcr)
+- [Docker Hub Image](https://hub.docker.com/r/evalvcr/evalvcr)
+- [GitHub Repository](https://github.com/evalvcr/evalvcr)
+
 ## License
 
-MIT — see https://github.com/evalvcr/evalvcr
+MIT — see [LICENSE](https://github.com/evalvcr/evalvcr/blob/main/LICENSE)

@@ -5,7 +5,7 @@
   "colors": {
     "primary": "#10B981",
     "light": "#34D399",
-    "dark": "#059669"
+    "dark": "#047857"
   },
   "navigation": {
     "tabs": [
@@ -45,6 +45,14 @@
       {
         "label": "Playground",
         "href": "https://evalvcr.vercel.app"
+      },
+      {
+        "label": "npm",
+        "href": "https://www.npmjs.com/package/evalvcr"
+      },
+      {
+        "label": "PyPI",
+        "href": "https://pypi.org/project/evalvcr/"
       },
       {
         "label": "GitHub",

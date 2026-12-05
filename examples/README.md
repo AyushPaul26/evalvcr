@@ -12,22 +12,31 @@ pnpm build
 pnpm demo
 ```
 
-This runs `examples/ts-agent-eval/agent.eval.mjs` in `--mode strict` against the checked-in `.evalvcr.json` cassettes under `examples/ts-agent-eval/cassettes/`, verifying exact JCS SHA-256 fingerprints, `toolCallAccuracy`, `toolCallOrder`, `secretLeakGuard`, `piiLeakGuard`, and `latencyBudget`.
+This runs `examples/ts-agent-eval/agent.eval.mjs` in `--mode strict` against the checked-in `.evalvcr.json` cassettes under `examples/ts-agent-eval/cassettes/` (writing local run history to `.evalvcr/demo`), verifying exact JCS SHA-256 fingerprints, `toolCallAccuracy`, `toolCallOrder`, `secretLeakGuard`, `piiLeakGuard`, and `latencyBudget`.
 
 To re-record the demo cassettes locally:
 
 ```bash
-node packages/core/dist/cli.js run examples/ts-agent-eval --mode record --cassette-dir examples/ts-agent-eval/cassettes
+node packages/core/dist/cli.js run examples/ts-agent-eval --mode record --cassette-dir examples/ts-agent-eval/cassettes --storage-dir .evalvcr/demo
 ```
 
-## 2. Python Offline Replay Demo
+## 2. Python Offline & Cross-Language Replay Demo
+
+Includes both a standalone stdlib replay test and a `pytest` test that strictly replays the TypeScript MCP + LLM cassette (`support-agent-mcp--refund-lookup-and-reply.evalvcr.json`):
+
+**macOS / Linux (bash / zsh):**
 
 ```bash
 PYTHONPATH=python/evalvcr/src python examples/python-pytest/test_support_agent.py
+PYTHONPATH=python/evalvcr/src pytest -p evalvcr.pytest_plugin examples/python-pytest/test_support_agent.py -v
 ```
 
-Or with `pytest`:
+**Windows (PowerShell):**
 
-```bash
-PYTHONPATH=python/evalvcr/src pytest examples/python-pytest/test_support_agent.py -v
+```powershell
+$env:PYTHONPATH = "python/evalvcr/src"
+python examples/python-pytest/test_support_agent.py
+pytest -p evalvcr.pytest_plugin examples/python-pytest/test_support_agent.py -v
 ```
+
+*(When installed via `pip install "evalvcr[pytest]"` or `pip install -e "./python/evalvcr[pytest]"`, pytest auto-loads the `evalvcr` plugin without `-p evalvcr.pytest_plugin`.)*

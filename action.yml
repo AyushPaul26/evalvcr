@@ -52,7 +52,7 @@ inputs:
   evalvcr-version:
     description: "npm version specifier to install when running evalvcr from npm (ignored if report-file is set)."
     required: false
-    default: "latest"
+    default: "0.1.2"
 
 outputs:
   passed:
@@ -86,6 +86,7 @@ runs:
         INPUT_CASSETTE_DIR: ${{ inputs.cassette-dir }}
         INPUT_REPORT_FILE: ${{ inputs.report-file }}
         INPUT_EVALVCR_VERSION: ${{ inputs.evalvcr-version }}
+        STORAGE_DIR: ${{ runner.temp }}/evalvcr-storage
         REPORT_JSON: ${{ runner.temp }}/evalvcr-report.json
         TOOL_DIR: ${{ runner.temp }}/evalvcr-tool
       run: |
@@ -93,30 +94,40 @@ runs:
         if [ -n "$INPUT_REPORT_FILE" ]; then
           cp "$INPUT_REPORT_FILE" "$REPORT_JSON"
         else
-          if [ -x "./packages/core/dist/cli.js" ] || [ -f "./packages/core/dist/cli.js" ]; then
-            CLI_BIN="node ./packages/core/dist/cli.js"
+          CLI_CMD=()
+          if [ -f "./packages/core/dist/cli.js" ] && [ -f "./packages/core/package.json" ] && \
+             [ "$(node -e "try{console.log(JSON.parse(require('fs').readFileSync('./packages/core/package.json','utf8')).name)}catch{}")" = "evalvcr" ]; then
+            CLI_CMD=(node "./packages/core/dist/cli.js")
+          elif [ -f "./node_modules/evalvcr/dist/cli.js" ]; then
+            CLI_CMD=(node "./node_modules/evalvcr/dist/cli.js")
           else
             mkdir -p "$TOOL_DIR"
             npm --prefix "$TOOL_DIR" install --no-audit --no-fund --loglevel=error "evalvcr@${INPUT_EVALVCR_VERSION}"
-            CLI_BIN="$TOOL_DIR/node_modules/.bin/evalvcr"
+            CLI_CMD=("$TOOL_DIR/node_modules/.bin/evalvcr")
           fi
+          set -f
+          read -r -a PATH_ARGS <<< "$INPUT_PATHS"
+          set +f
           # Run with --fail-on off so summary, SARIF, and PR comment always emit before threshold enforcement.
           # Preserve exit code 2 (invalid CLI usage/path/schema) immediately rather than masking it.
           set +e
-          $CLI_BIN run $INPUT_PATHS \
+          "${CLI_CMD[@]}" run \
             --mode "$INPUT_MODE" \
             --threshold "$INPUT_THRESHOLD" \
             --cassette-dir "$INPUT_CASSETTE_DIR" \
+            --storage-dir "$STORAGE_DIR" \
             --fail-on off \
             --format json \
-            --output "$REPORT_JSON"
+            --output "$REPORT_JSON" \
+            -- "${PATH_ARGS[@]}" >/dev/null
           rc=$?
           set -e
           if [ "$rc" -eq 2 ]; then
             exit 2
           fi
-          if [ "$rc" -ne 0 ] && [ ! -s "$REPORT_JSON" ]; then
-            exit "$rc"
+          if [ ! -s "$REPORT_JSON" ]; then
+            echo "evalvcr action: report was not generated at $REPORT_JSON (exit=$rc)" >&2
+            exit "${rc:-2}"
           fi
         fi
         echo "report-json=$REPORT_JSON" >> "$GITHUB_OUTPUT"

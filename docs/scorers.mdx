@@ -1,6 +1,6 @@
 ---
 title: "Scorers & Security Guards"
-description: "14 atomic, deterministic scorers and security/integrity guards in @evalvcr/scorers."
+description: "14 atomic scorers (13 deterministic + cached llmJudge) and SARIF security guards in @evalvcr/scorers."
 ---
 
 Install `@evalvcr/scorers` alongside `evalvcr`:
@@ -37,7 +37,7 @@ All 5 security/integrity guards emit `SecurityFindingV1` objects with scrubbed `
 
 ## Custom Scorers
 
-Use `createScorer` from `evalvcr/scorer` to build your own 40–80 line deterministic scorer:
+Use `createScorer` from `evalvcr/scorer` to build a focused deterministic scorer:
 
 ```ts
 import { createScorer } from "evalvcr/scorer";

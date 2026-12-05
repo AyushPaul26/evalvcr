@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: Documentation
-    url: https://github.com/evalvcr/evalvcr#readme
-    about: Read the README and Mintlify docs before opening an issue.
+    url: https://evalvcr.mintlify.site
+    about: Read the Mintlify documentation and guides before opening an issue.
+  - name: Interactive Playground
+    url: https://evalvcr.vercel.app
+    about: Inspect cassettes, trace waterfalls, drift diffs, and SARIF findings in your browser.
   - name: Security Policy
     url: https://github.com/evalvcr/evalvcr/blob/main/SECURITY.md
-    about: Please report security vulnerabilities privately via SECURITY.md.
+    about: Please report security vulnerabilities privately via GitHub Security Advisories.

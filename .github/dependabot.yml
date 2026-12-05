@@ -7,6 +7,11 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "vitest"
+        versions: [">= 5.0.0"]
+      - dependency-name: "@vitest/*"
+        versions: [">= 5.0.0"]
     groups:
       dev-dependencies:
         dependency-type: "development"
@@ -17,6 +22,16 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
+      docker-actions:
+        patterns:
+          - "docker/*"
+      actions-official:
+        patterns:
+          - "actions/*"
 
   - package-ecosystem: "docker"
     directory: "/"
@@ -24,3 +39,8 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "node"
+        versions: ["23.x", "25.x", "27.x"]

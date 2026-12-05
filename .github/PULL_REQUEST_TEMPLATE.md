@@ -5,11 +5,13 @@
 ### Verification
 
 ```bash
-pnpm ci
+pnpm run ci
+pnpm demo
 ```
 
 <!-- If Python or Action files were touched, also include:
-python -m unittest discover -s python/evalvcr/tests -t python/evalvcr/tests -v
+PYTHONPATH=python/evalvcr/src python -m unittest discover -s python/evalvcr/tests -t python/evalvcr/tests -v
+PYTHONPATH=python/evalvcr/src pytest -p evalvcr.pytest_plugin python/evalvcr/tests examples/python-pytest/test_support_agent.py -v
 node --test action/test/action.test.mjs
 -->
 

@@ -58,10 +58,11 @@ describe("built-in sample payload schemas", () => {
     expect(SAMPLE_REPORT_PASSING.status).toBe("passed");
   });
 
-  it("validates built-in Cassette v1 and Drift Pair samples", () => {
+  it("validates built-in Cassette v1 and Drift Pair samples and puts Passing Run first", () => {
+    expect(SAMPLE_PRESETS[0]?.id).toBe("report-passing");
     const cassette = validateCassetteV1(SAMPLE_CASSETTE_MCP_LLM);
     expect(cassette.valid).toBe(true);
-    expect(SAMPLE_CASSETTE_MCP_LLM.scrubbing.redactedCount).toBe(3);
+    expect(SAMPLE_CASSETTE_MCP_LLM.scrubbing.redactedCount).toBe(4);
 
     const driftPair = validateDriftPair(SAMPLE_DRIFT_PAIR);
     expect(driftPair.valid).toBe(true);
@@ -116,6 +117,20 @@ describe("malformed JSON and invalid schema handling", () => {
       exitCode: 99,
     });
     expect(badReport.valid).toBe(false);
+
+    const malformedNestedReport = validateReportV1({
+      ...SAMPLE_REPORT_PASSING,
+      summary: {
+        ...SAMPLE_REPORT_PASSING.summary,
+        findingsBySeverity: { error: "bad" },
+      },
+      suites: [{ name: "broken", threshold: 0.8, averageScore: 1, passed: true, durationMs: 1, cases: [null] }],
+      findings: [{ ruleId: "r", severity: "critical", message: "m", remediation: "x" }],
+    });
+    expect(malformedNestedReport.valid).toBe(false);
+    if (!malformedNestedReport.valid) {
+      expect(malformedNestedReport.errors.length).toBeGreaterThanOrEqual(4);
+    }
   });
 });
 
@@ -170,9 +185,11 @@ describe("tool-call timeline builder", () => {
     expect(errorSpan).toBeDefined();
   });
 
-  it("builds sequential waterfall from Cassette v1", () => {
+  it("builds sequential waterfall from Cassette v1 without orphan depth on seq #0", () => {
     const tl = buildTimelineFromCassette(SAMPLE_CASSETTE_MCP_LLM);
     expect(tl.entries).toHaveLength(4);
+    expect(tl.entries[0]?.depth).toBe(0);
+    expect(tl.entries[2]?.depth).toBe(1);
     expect(tl.totalTokens).toBe(1152);
     expect(tl.entries[1]?.scrubbedCount).toBe(2);
   });
@@ -215,7 +232,7 @@ describe("Markdown PR summary & SVG badge generation", () => {
       report: SAMPLE_REPORT_PASSING,
       label: "Passing",
     });
-    expect(passingSpec.color).toBe("#10b981");
+    expect(passingSpec.color).toBe("#047857");
     expect(passingSpec.message).toBe("passed 96%");
 
     const failingSpec = buildBadgeSpecFromArtifact({
@@ -223,12 +240,12 @@ describe("Markdown PR summary & SVG badge generation", () => {
       report: SAMPLE_REPORT_WITH_FINDINGS,
       label: "Failing",
     });
-    expect(failingSpec.color).toBe("#e11d48");
+    expect(failingSpec.color).toBe("#be123c");
 
     const svg = generateSvgBadge({
       label: "evalvcr <ci>",
       message: 'passed "100%" & clean',
-      color: "#10b981",
+      color: "#047857",
     });
     expect(svg.startsWith("<svg ")).toBe(true);
     expect(svg.endsWith("</svg>")).toBe(true);
@@ -316,6 +333,15 @@ describe("Markdown PR summary & SVG badge generation", () => {
     expect(escapeCsvField("plain")).toBe("plain");
     expect(escapeCsvField('a, "b"\nc')).toBe('"a, ""b""\nc"');
     expect(escapeCsvField(undefined)).toBe("");
+    // CWE-1236 formula injection neutralization on string cells, while preserving numeric values
+    expect(escapeCsvField("=CMD|' /C calc'!A0")).toBe("'=CMD|' /C calc'!A0");
+    expect(escapeCsvField("+2+3")).toBe("'+2+3");
+    expect(escapeCsvField("-10")).toBe("'-10");
+    expect(escapeCsvField("@SUM(A1:A2)")).toBe("'@SUM(A1:A2)");
+    expect(escapeCsvField("\t=HYPERLINK(\"https://evil.example\")")).toBe(
+      '"\'\t=HYPERLINK(""https://evil.example"")"'
+    );
+    expect(escapeCsvField(-5)).toBe("-5");
 
     const fullCsv = serializeTimelineCsv(entries);
     expect(fullCsv).toBe(

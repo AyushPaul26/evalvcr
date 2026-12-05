@@ -15,12 +15,11 @@ recorded secrets and PII before writing `.evalvcr.json` cassettes to disk.
 **Do not report security vulnerabilities in public GitHub issues.**
 
 If you discover a security issue in `evalvcr` (for example, a secret-scrubbing
-bypass, path traversal in the local UI server, or unsafe GitHub Action input
-handling), please report it privately:
+bypass, path traversal or host-header issue in `evalvcr serve`, CSV/HTML
+injection in the Playground, or unsafe GitHub Action input handling), please
+report it privately through GitHub Private Vulnerability Reporting:
 
-- **GitHub Private Vulnerability Reporting:** Use the "Security" -> "Advisories"
-  tab on `https://github.com/evalvcr/evalvcr/security/advisories/new`.
-- **Email:** `security@evalvcr.dev`
+- **GitHub Security Advisories:** https://github.com/evalvcr/evalvcr/security/advisories/new
 
 Please include:
 1. Affected package (`evalvcr`, `@evalvcr/scorers`, `@evalvcr/storage-neon`,
@@ -42,5 +41,8 @@ Please include:
   cassette persistence and before computing interaction fingerprints.
 - **No Telemetry or Forced Cloud:** Zero analytics, zero background uploads,
   and zero network calls during `replay` or `strict` runs.
+- **Hardened Local & Browser UIs:** Both `@evalvcr/playground` (`connect-src 'none'`)
+  and `evalvcr serve` (loopback `Host` validation + CSP + `X-Frame-Options: DENY`)
+  enforce strict browser isolation.
 - **Safe CI Action:** Uses standard `pull_request` workflows (never
   `pull_request_target`).

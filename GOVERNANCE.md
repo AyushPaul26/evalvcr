@@ -1,7 +1,7 @@
 # Governance
 
-`evalvcr` is an open-source, 100% non-commercial project licensed under the MIT
-License.
+`evalvcr` is an independent, community-maintained open-source project licensed
+under the MIT License.
 
 ## Roles
 

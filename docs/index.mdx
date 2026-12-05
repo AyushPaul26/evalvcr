@@ -14,3 +14,9 @@ description: "Local-first AI-agent & MCP evaluation and deterministic VCR casset
 - **Pre-disk secret & PII scrubbing:** Redacts auth headers, PEM keys, database passwords, Bearer/API tokens, SSNs, Luhn-validated payment cards, and email addresses before persisting or hashing.
 - **Strict drift detection:** `strict` mode catches prompt, tool-schema, or MCP parameter drift with structured field-level diffs.
 - **Local-first storage & Web UI:** Uses `node:sqlite` on Node `22.5+` (with automatic JSON fallback on Node 20) and ships `evalvcr serve` for local inspection, plus optional `@evalvcr/storage-neon` for Neon PR-branch history.
+
+## Explore Live
+
+- **[Interactive Playground](https://evalvcr.vercel.app):** Inspect trace waterfalls, strict drift diffs, SARIF findings, CSV exports, and SVG badges locally in your browser (`connect-src 'none'`).
+- **[Quickstart](/quickstart):** Record your first cassette and enforce `--mode strict` in under 2 minutes.
+- **[Packages](/ci-and-action):** Available on [npm](https://www.npmjs.com/package/evalvcr), [PyPI](https://pypi.org/project/evalvcr/), and [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr).

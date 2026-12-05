@@ -1,12 +1,13 @@
 // packages/core/src/server.ts
-// language: TypeScript | runtime: Node >= 20 (ESM) | local zero-dependency Web UI & JSON API server
+// language: TypeScript | runtime: Node >= 20 (ESM) | hardened local zero-dependency Web UI & JSON API server
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { validateCassetteV1 } from "./schemas.js";
 import { createLocalStorage } from "./storage/index.js";
 import type { CassetteV1, EvalStorage } from "./types.js";
+import { EVALVCR_VERSION } from "./version.js";
 
 export interface StartServerOptions {
   host?: string;
@@ -23,12 +24,27 @@ export interface EvalServerHandle {
   close: () => Promise<void>;
 }
 
+const SECURITY_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "permissions-policy": "camera=(), microphone=(), geolocation=()",
+  "content-security-policy":
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'",
+};
+
 const DASHBOARD_HTML = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>evalvcr — Local Evaluation & Cassette Inspector</title>
+  <meta name="color-scheme" content="dark light" />
+  <title>evalvcr — Local Evaluation &amp; Cassette Inspector</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090b'/%3E%3Crect x='6' y='9' width='20' height='14' rx='3' fill='none' stroke='%2310b981' stroke-width='2'/%3E%3Ccircle cx='12' cy='16' r='2.3' fill='%23f4f4f5'/%3E%3Ccircle cx='20' cy='16' r='2.3' fill='%2310b981'/%3E%3C/svg%3E"
+  />
   <style>
     :root {
       --bg: #09090b;
@@ -38,15 +54,33 @@ const DASHBOARD_HTML = `<!doctype html>
       --border: #232329;
       --border-strong: #32323c;
       --text: #f4f4f5;
-      --secondary: #a1a1aa;
-      --muted: #71717a;
+      --secondary: #d4d4d8;
+      --muted: #9ca3af;
       --accent: #10b981;
-      --accent-soft: rgba(16, 185, 129, 0.12);
-      --pass: #10b981;
-      --fail: #f43f5e;
-      --warn: #f59e0b;
+      --accent-soft: rgba(16, 185, 129, 0.14);
+      --pass: #34d399;
+      --fail: #fb7185;
+      --warn: #fbbf24;
+      --info: #38bdf8;
       --mono: "JetBrains Mono", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       --sans: "Inter", "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    :root[data-theme="light"] {
+      --bg: #fafafa;
+      --surface-1: #ffffff;
+      --surface-2: #f4f4f5;
+      --surface-3: #ededf0;
+      --border: #e4e4e7;
+      --border-strong: #d4d4d8;
+      --text: #09090b;
+      --secondary: #3f3f46;
+      --muted: #52525b;
+      --accent: #047857;
+      --accent-soft: rgba(4, 120, 87, 0.1);
+      --pass: #047857;
+      --fail: #be123c;
+      --warn: #b45309;
+      --info: #0369a1;
     }
     * { box-sizing: border-box; }
     body {
@@ -58,6 +92,10 @@ const DASHBOARD_HTML = `<!doctype html>
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
     }
+    :where(button, a):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
     header {
       height: 52px;
       padding: 0 20px;
@@ -65,18 +103,20 @@ const DASHBOARD_HTML = `<!doctype html>
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
       background: var(--surface-1);
       position: sticky;
       top: 0;
       z-index: 10;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
     .logo {
       width: 26px; height: 26px; border-radius: 7px;
       background: var(--surface-2); border: 1px solid var(--border-strong);
-      display: grid; place-items: center; color: var(--accent);
+      display: grid; place-items: center; color: var(--accent); flex-shrink: 0;
     }
-    h1 { margin: 0; font-size: 14.5px; font-weight: 700; letter-spacing: -0.02em; }
+    h1 { margin: 0; font-size: 14.5px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; }
     .crumb { color: var(--muted); font-weight: 400; margin-left: 6px; font-size: 13px; }
     .badge {
       display: inline-flex;
@@ -90,8 +130,9 @@ const DASHBOARD_HTML = `<!doctype html>
       font-variant-numeric: tabular-nums;
     }
     .passed { background: rgba(16, 185, 129, 0.14); color: var(--pass); }
-    .failed { background: rgba(244, 63, 94, 0.14); color: var(--fail); }
-    .error { background: rgba(245, 158, 11, 0.14); color: var(--warn); }
+    .failed, .sev-error { background: rgba(244, 63, 94, 0.14); color: var(--fail); }
+    .error, .sev-warning { background: rgba(245, 158, 11, 0.14); color: var(--warn); }
+    .sev-info { background: rgba(56, 189, 248, 0.14); color: var(--info); }
     main {
       display: grid;
       grid-template-columns: 320px minmax(0, 1fr);
@@ -99,7 +140,6 @@ const DASHBOARD_HTML = `<!doctype html>
       max-width: 1480px;
       margin: 0 auto;
     }
-    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
     aside {
       border-right: 1px solid var(--border);
       background: var(--surface-1);
@@ -117,17 +157,22 @@ const DASHBOARD_HTML = `<!doctype html>
       letter-spacing: 0.06em;
     }
     ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
-    li.item {
+    button.item-btn {
+      width: 100%;
+      text-align: left;
       padding: 9px 11px;
       border: 1px solid var(--border);
       border-left: 2px solid transparent;
       background: var(--surface-2);
+      color: var(--text);
       border-radius: 7px;
       cursor: pointer;
+      font-family: var(--sans);
+      font-size: 13px;
       transition: background 0.12s ease, border-color 0.12s ease;
     }
-    li.item:hover { background: var(--surface-3); border-color: var(--border-strong); }
-    li.item.active { background: var(--surface-3); border-color: var(--border-strong); border-left-color: var(--accent); }
+    button.item-btn:hover { background: var(--surface-3); border-color: var(--border-strong); }
+    button.item-btn.active { background: var(--surface-3); border-color: var(--border-strong); border-left-color: var(--accent); }
     .meta { font-size: 11.5px; color: var(--muted); font-family: var(--mono); font-variant-numeric: tabular-nums; }
     .workspace-pane { padding: 16px 20px; min-width: 0; }
     .tabs {
@@ -160,16 +205,28 @@ const DASHBOARD_HTML = `<!doctype html>
     button.btn:hover { background: var(--surface-3); border-color: var(--border-strong); }
     .kpi-row {
       display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1px; background: var(--border);
       border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
-      background: var(--surface-1); margin-bottom: 14px;
+      margin-bottom: 14px;
     }
-    .kpi-cell { padding: 10px 12px; border-right: 1px solid var(--border); }
-    .kpi-cell:last-child { border-right: none; }
+    .kpi-cell { padding: 10px 12px; background: var(--surface-1); min-width: 0; }
     .kpi-val { font-family: var(--mono); font-size: 16px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
     .card-row {
       margin: 8px 0; padding: 10px 12px;
       border: 1px solid var(--border); border-radius: 8px;
       background: var(--surface-1);
+    }
+    .remediation {
+      margin-top: 6px; padding: 7px 10px;
+      border-radius: 6px; background: var(--accent-soft);
+      font-size: 12px;
+    }
+    .span-list { margin-top: 8px; padding-left: 12px; border-left: 1px solid var(--border-strong); }
+    .span-line { font-family: var(--mono); font-size: 11.5px; color: var(--secondary); margin: 3px 0; }
+    .error-msg {
+      padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--fail); color: var(--fail);
+      background: rgba(244, 63, 94, 0.1); margin-bottom: 12px;
     }
     pre {
       background: var(--surface-1);
@@ -180,19 +237,30 @@ const DASHBOARD_HTML = `<!doctype html>
       font-family: var(--mono);
       font-size: 12px;
       line-height: 1.55;
-      color: #d4d4d8;
+      color: var(--secondary);
+    }
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; }
+      aside { border-right: none; border-bottom: 1px solid var(--border); }
+      .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      header { padding: 0 12px; }
+      .crumb { display: none; }
+      .workspace-pane { padding: 14px 12px; }
     }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <div class="logo">
+      <div class="logo" aria-hidden="true">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8.5" cy="12" r="2.2"/><circle cx="15.5" cy="12" r="2.2"/><line x1="10.7" y1="12" x2="13.3" y2="12"/></svg>
       </div>
       <h1>evalvcr <span class="crumb">/ Local Inspector</span></h1>
     </div>
-    <button class="btn" id="refreshBtn">Refresh</button>
+    <div class="header-actions">
+      <button type="button" class="btn" id="themeBtn" aria-label="Toggle color theme">Theme</button>
+      <button type="button" class="btn" id="refreshBtn">Refresh</button>
+    </div>
   </header>
   <main>
     <aside>
@@ -206,9 +274,9 @@ const DASHBOARD_HTML = `<!doctype html>
       </div>
     </aside>
     <section class="workspace-pane">
-      <div class="tabs">
-        <button class="tab active" id="viewPrettyBtn">Summary</button>
-        <button class="tab" id="viewRawBtn">Raw JSON</button>
+      <div class="tabs" role="tablist" aria-label="Detail view">
+        <button type="button" role="tab" aria-selected="true" class="tab active" id="viewPrettyBtn">Summary</button>
+        <button type="button" role="tab" aria-selected="false" class="tab" id="viewRawBtn">Raw JSON</button>
       </div>
       <div id="detailPane"><p class="meta">Select a run or cassette to inspect.</p></div>
     </section>
@@ -222,14 +290,45 @@ const DASHBOARD_HTML = `<!doctype html>
     const detailPane = document.getElementById("detailPane");
     const viewPrettyBtn = document.getElementById("viewPrettyBtn");
     const viewRawBtn = document.getElementById("viewRawBtn");
+    const themeBtn = document.getElementById("themeBtn");
+
+    function initTheme() {
+      let theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      try {
+        const saved = localStorage.getItem("evalvcr-local-theme");
+        if (saved === "light" || saved === "dark") theme = saved;
+      } catch {}
+      document.documentElement.setAttribute("data-theme", theme);
+    }
+
+    themeBtn.onclick = () => {
+      const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      try { localStorage.setItem("evalvcr-local-theme", next); } catch {}
+    };
 
     function esc(s) {
-      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
 
     function syncTabs() {
       viewPrettyBtn.classList.toggle("active", viewMode === "pretty");
       viewRawBtn.classList.toggle("active", viewMode === "raw");
+      viewPrettyBtn.setAttribute("aria-selected", String(viewMode === "pretty"));
+      viewRawBtn.setAttribute("aria-selected", String(viewMode === "raw"));
+    }
+
+    async function fetchJson(url) {
+      const res = await fetch(url);
+      if (!res.ok) {
+        let msg = "HTTP " + res.status;
+        try {
+          const body = await res.json();
+          if (body && body.error) msg = body.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      return res.json();
     }
 
     function renderDetail() {
@@ -247,16 +346,43 @@ const DASHBOARD_HTML = `<!doctype html>
         let html = '<h3 style="margin:0 0 10px">Run ' + esc(currentData.runId) + ' <span class="badge ' + esc(currentData.status) + '">' + esc(currentData.status) + '</span></h3>';
         html += '<div class="kpi-row">'
           + '<div class="kpi-cell"><div class="meta">MODE</div><div class="kpi-val">' + esc(currentData.mode) + '</div></div>'
-          + '<div class="kpi-cell"><div class="meta">AVG SCORE</div><div class="kpi-val">' + ((s.averageScore || 0) * 100).toFixed(1) + '%</div></div>'
-          + '<div class="kpi-cell"><div class="meta">CASES</div><div class="kpi-val">' + (s.casesPassed || 0) + '/' + (s.casesTotal || 0) + '</div></div>'
-          + '<div class="kpi-cell"><div class="meta">FINDINGS</div><div class="kpi-val">' + (s.findingsCount || 0) + '</div></div>'
+          + '<div class="kpi-cell"><div class="meta">AVG SCORE</div><div class="kpi-val">' + esc(((s.averageScore || 0) * 100).toFixed(1)) + '%</div></div>'
+          + '<div class="kpi-cell"><div class="meta">CASES</div><div class="kpi-val">' + esc(s.casesPassed || 0) + '/' + esc(s.casesTotal || 0) + '</div></div>'
+          + '<div class="kpi-cell"><div class="meta">FINDINGS</div><div class="kpi-val">' + esc(s.findingsCount || 0) + '</div></div>'
           + '</div>';
+
+        const findings = Array.isArray(currentData.findings) ? currentData.findings : [];
+        if (findings.length > 0) {
+          html += '<div style="margin:14px 0"><h4 class="section-label">Security &amp; Integrity Findings (' + esc(findings.length) + ')</h4>';
+          for (const f of findings) {
+            html += '<div class="card-row" style="border-left:3px solid ' + (f.severity === "error" ? "var(--fail)" : f.severity === "warning" ? "var(--warn)" : "var(--info)") + '">';
+            html += '<div><span class="badge sev-' + esc(f.severity) + '">' + esc(f.severity) + '</span> <strong class="meta">' + esc(f.ruleId) + '</strong></div>';
+            html += '<div style="margin-top:4px">' + esc(f.message) + '</div>';
+            if (f.evidence) {
+              html += '<pre style="margin:6px 0 0">' + esc(f.evidence) + '</pre>';
+            }
+            if (f.remediation) {
+              html += '<div class="remediation"><strong>Remediation:</strong> ' + esc(f.remediation) + '</div>';
+            }
+            html += '</div>';
+          }
+          html += '</div>';
+        }
+
         for (const suite of currentData.suites || []) {
-          html += '<div style="margin-top:12px"><strong>' + esc(suite.name) + '</strong> <span class="meta">(' + ((suite.averageScore || 0) * 100).toFixed(1) + '%)</span>';
+          html += '<div style="margin-top:12px"><strong>' + esc(suite.name) + '</strong> <span class="meta">(' + esc(((suite.averageScore || 0) * 100).toFixed(1)) + '%)</span>';
           for (const tc of suite.cases || []) {
             html += '<div class="card-row" style="border-left:2px solid ' + (tc.passed ? 'var(--pass)' : 'var(--fail)') + '">';
-            html += '<div>' + esc(tc.name) + ' — <span class="meta">' + ((tc.averageScore || 0) * 100).toFixed(1) + '%</span></div>';
-            html += '<div class="meta">' + (tc.trials || []).length + ' trial(s) · ' + tc.durationMs + ' ms</div>';
+            html += '<div>' + esc(tc.name) + ' — <span class="meta">' + esc(((tc.averageScore || 0) * 100).toFixed(1)) + '%</span></div>';
+            html += '<div class="meta">' + esc((tc.trials || []).length) + ' trial(s) · ' + esc(Math.round(tc.durationMs || 0)) + ' ms</div>';
+            const traces = (tc.trials || []).flatMap((t) => Array.isArray(t.traces) ? t.traces : []);
+            if (traces.length > 0) {
+              html += '<div class="span-list">';
+              for (const sp of traces) {
+                html += '<div class="span-line">[' + esc(sp.kind) + '] ' + esc(sp.name) + ' · ' + esc(Math.round(sp.durationMs || 0)) + ' ms (' + esc(sp.status) + ')</div>';
+              }
+              html += '</div>';
+            }
             html += '</div>';
           }
           html += '</div>';
@@ -264,10 +390,10 @@ const DASHBOARD_HTML = `<!doctype html>
         detailPane.innerHTML = html;
       } else {
         let html = '<h3 style="margin:0 0 8px">Cassette: ' + esc(currentData.name) + '</h3>';
-        html += '<p class="meta">Interactions: ' + (currentData.interactions || []).length + ' · Redacted: ' + (currentData.scrubbing?.redactedCount || 0) + '</p>';
+        html += '<p class="meta">Interactions: ' + esc((currentData.interactions || []).length) + ' · Redacted: ' + esc(currentData.scrubbing?.redactedCount || 0) + '</p>';
         for (const ix of currentData.interactions || []) {
           html += '<div class="card-row">';
-          html += '<div><strong>#' + ix.seq + ' ' + esc(ix.kind) + '</strong> <span class="meta">(' + esc(ix.provider) + ') · ' + ix.durationMs + ' ms</span></div>';
+          html += '<div><strong>#' + esc(ix.seq) + ' ' + esc(ix.kind) + '</strong> <span class="meta">(' + esc(ix.provider) + ') · ' + esc(Math.round(ix.durationMs || 0)) + ' ms</span></div>';
           html += '<div class="meta">Target: ' + esc(ix.request?.target || '') + '</div>';
           html += '<div class="meta">SHA-256: ' + esc(ix.fingerprint) + '</div>';
           html += '</div>';
@@ -278,48 +404,65 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function markActive(key) {
       activeKey = key;
-      document.querySelectorAll("li.item").forEach((el) => {
-        el.classList.toggle("active", el.dataset.key === activeKey);
+      document.querySelectorAll("button.item-btn").forEach((el) => {
+        const isCurrent = el.dataset.key === activeKey;
+        el.classList.toggle("active", isCurrent);
+        el.setAttribute("aria-current", isCurrent ? "true" : "false");
       });
     }
 
     async function loadAll() {
-      const [runsRes, casRes] = await Promise.all([fetch("/api/runs"), fetch("/api/cassettes")]);
-      const runsData = await runsRes.json();
-      const casData = await casRes.json();
-      const runs = runsData.runs || [];
-      const cassettes = casData.cassettes || [];
-      runsList.innerHTML = runs.length ? "" : '<li class="meta">No eval runs recorded yet.</li>';
-      for (const r of runs) {
-        const li = document.createElement("li");
-        li.className = "item";
-        li.dataset.key = "run:" + r.runId;
-        li.innerHTML = '<div><span class="badge ' + esc(r.status) + '">' + esc(r.status) + '</span> <strong style="font-family:var(--mono)">' + ((r.averageScore || 0) * 100).toFixed(1) + '%</strong></div><div class="meta">' + esc(r.createdAt) + '</div>';
-        li.onclick = async () => {
-          markActive(li.dataset.key);
-          const res = await fetch("/api/runs/" + encodeURIComponent(r.runId));
-          currentData = await res.json();
-          renderDetail();
-        };
-        runsList.appendChild(li);
+      try {
+        const [runsData, casData] = await Promise.all([fetchJson("/api/runs"), fetchJson("/api/cassettes")]);
+        const runs = runsData.runs || [];
+        const cassettes = casData.cassettes || [];
+        runsList.innerHTML = runs.length ? "" : '<li class="meta">No eval runs recorded yet.</li>';
+        for (const r of runs) {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "item-btn";
+          btn.dataset.key = "run:" + r.runId;
+          btn.innerHTML = '<div><span class="badge ' + esc(r.status) + '">' + esc(r.status) + '</span> <strong style="font-family:var(--mono)">' + esc(((r.averageScore || 0) * 100).toFixed(1)) + '%</strong></div><div class="meta">' + esc(r.createdAt) + '</div>';
+          btn.onclick = async () => {
+            markActive(btn.dataset.key);
+            try {
+              currentData = await fetchJson("/api/runs/" + encodeURIComponent(r.runId));
+              renderDetail();
+            } catch (err) {
+              detailPane.innerHTML = '<div class="error-msg">Failed to load run: ' + esc(err.message) + '</div>';
+            }
+          };
+          li.appendChild(btn);
+          runsList.appendChild(li);
+        }
+        cassettesList.innerHTML = cassettes.length ? "" : '<li class="meta">No cassettes found.</li>';
+        for (const c of cassettes) {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "item-btn";
+          btn.dataset.key = "cas:" + c.file;
+          btn.innerHTML = '<div><strong>' + esc(c.name) + '</strong></div><div class="meta">' + esc(c.interactionCount) + ' interaction(s)</div>';
+          btn.onclick = async () => {
+            markActive(btn.dataset.key);
+            try {
+              currentData = await fetchJson("/api/cassettes/" + encodeURIComponent(c.file));
+              renderDetail();
+            } catch (err) {
+              detailPane.innerHTML = '<div class="error-msg">Failed to load cassette: ' + esc(err.message) + '</div>';
+            }
+          };
+          li.appendChild(btn);
+          cassettesList.appendChild(li);
+        }
+        if (activeKey) markActive(activeKey);
+      } catch (err) {
+        detailPane.innerHTML = '<div class="error-msg">Failed to refresh local data: ' + esc(err.message) + '</div>';
       }
-      cassettesList.innerHTML = cassettes.length ? "" : '<li class="meta">No cassettes found.</li>';
-      for (const c of cassettes) {
-        const li = document.createElement("li");
-        li.className = "item";
-        li.dataset.key = "cas:" + c.file;
-        li.innerHTML = '<div><strong>' + esc(c.name) + '</strong></div><div class="meta">' + c.interactionCount + ' interaction(s)</div>';
-        li.onclick = async () => {
-          markActive(li.dataset.key);
-          const res = await fetch("/api/cassettes/" + encodeURIComponent(c.file));
-          currentData = await res.json();
-          renderDetail();
-        };
-        cassettesList.appendChild(li);
-      }
-      if (activeKey) markActive(activeKey);
     }
 
+    initTheme();
     document.getElementById("refreshBtn").onclick = loadAll;
     viewPrettyBtn.onclick = () => { viewMode = "pretty"; renderDetail(); };
     viewRawBtn.onclick = () => { viewMode = "raw"; renderDetail(); };
@@ -332,6 +475,7 @@ const DASHBOARD_HTML = `<!doctype html>
 function sendJson(res: ServerResponse, status: number, data: unknown): void {
   const body = JSON.stringify(data, null, 2);
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
   });
@@ -340,10 +484,40 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
 
 function sendHtml(res: ServerResponse, status: number, html: string): void {
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",
   });
   res.end(html);
+}
+
+function safeDecodeParam(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedHostHeader(
+  hostHeader: string | undefined,
+  boundHost: string
+): boolean {
+  if (!hostHeader) {
+    return true;
+  }
+  const normalized = hostHeader.trim().toLowerCase();
+  const hostname = normalized.startsWith("[")
+    ? normalized.slice(0, normalized.indexOf("]") + 1)
+    : normalized.split(":")[0];
+
+  const allowed = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+  const cleanBound = boundHost.trim().toLowerCase();
+  allowed.add(cleanBound);
+  if (cleanBound === "0.0.0.0" || cleanBound === "::") {
+    return true;
+  }
+  return allowed.has(hostname);
 }
 
 interface CassetteSummary {
@@ -390,12 +564,15 @@ function listCassettes(cassetteDir: string): CassetteSummary[] {
 
 function readCassetteByName(
   cassetteDir: string,
-  nameOrFile: string
+  decodedName: string
 ): CassetteV1 | null {
   if (!existsSync(cassetteDir)) {
     return null;
   }
-  const safeName = basename(decodeURIComponent(nameOrFile));
+  const safeName = basename(decodedName);
+  if (!safeName || safeName === "." || safeName === "..") {
+    return null;
+  }
   const candidates = safeName.endsWith(".json")
     ? [safeName]
     : [`${safeName}.evalvcr.json`, `${safeName}.json`, safeName];
@@ -403,10 +580,14 @@ function readCassetteByName(
   const baseDir = resolve(cassetteDir);
   for (const cand of candidates) {
     const full = resolve(baseDir, cand);
-    if (!full.startsWith(baseDir) || !existsSync(full)) {
+    const rel = relative(baseDir, full);
+    if (rel.startsWith("..") || isAbsolute(rel) || !existsSync(full)) {
       continue;
     }
     try {
+      if (!statSync(full).isFile()) {
+        continue;
+      }
       const parsed = JSON.parse(readFileSync(full, "utf8")) as unknown;
       const validated = validateCassetteV1(parsed);
       if (validated.valid) {
@@ -432,6 +613,11 @@ export async function startServer(
   const server = createServer(
     async (req: IncomingMessage, res: ServerResponse) => {
       try {
+        if (!isAllowedHostHeader(req.headers.host, host)) {
+          sendJson(res, 403, { error: "Forbidden Host header" });
+          return;
+        }
+
         const method = (req.method ?? "GET").toUpperCase();
         const urlObj = new URL(req.url ?? "/", `http://${host}`);
         const pathname = urlObj.pathname;
@@ -445,6 +631,7 @@ export async function startServer(
           sendJson(res, 200, {
             ok: true,
             service: "evalvcr",
+            version: EVALVCR_VERSION,
             timestamp: new Date().toISOString(),
           });
           return;
@@ -453,9 +640,15 @@ export async function startServer(
         if (method === "GET" && pathname === "/api/runs") {
           const limitParam = urlObj.searchParams.get("limit");
           const branchParam = urlObj.searchParams.get("branch") ?? undefined;
-          const limit = limitParam ? Number(limitParam) : undefined;
+          let limit: number | undefined;
+          if (limitParam !== null) {
+            const parsedLimit = Number(limitParam);
+            if (Number.isFinite(parsedLimit)) {
+              limit = Math.min(200, Math.max(1, Math.trunc(parsedLimit)));
+            }
+          }
           const runs = await storage.listRuns({
-            ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+            ...(limit !== undefined ? { limit } : {}),
             ...(branchParam ? { branch: branchParam } : {}),
           });
           sendJson(res, 200, { runs });
@@ -463,9 +656,11 @@ export async function startServer(
         }
 
         if (method === "GET" && pathname.startsWith("/api/runs/")) {
-          const runId = decodeURIComponent(
-            pathname.slice("/api/runs/".length)
-          );
+          const runId = safeDecodeParam(pathname.slice("/api/runs/".length));
+          if (runId === null) {
+            sendJson(res, 400, { error: "Invalid URL encoding in run ID" });
+            return;
+          }
           const run = await storage.getRun(runId);
           if (!run) {
             sendJson(res, 404, { error: `Run not found: ${runId}` });
@@ -482,10 +677,15 @@ export async function startServer(
         }
 
         if (method === "GET" && pathname.startsWith("/api/cassettes/")) {
-          const name = pathname.slice("/api/cassettes/".length);
-          const cassette = readCassetteByName(cassetteDir, name);
+          const rawName = pathname.slice("/api/cassettes/".length);
+          const decodedName = safeDecodeParam(rawName);
+          if (decodedName === null) {
+            sendJson(res, 400, { error: "Invalid URL encoding in cassette name" });
+            return;
+          }
+          const cassette = readCassetteByName(cassetteDir, decodedName);
           if (!cassette) {
-            sendJson(res, 404, { error: `Cassette not found: ${name}` });
+            sendJson(res, 404, { error: `Cassette not found: ${decodedName}` });
             return;
           }
           sendJson(res, 200, cassette);

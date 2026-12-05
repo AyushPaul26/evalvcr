@@ -6,11 +6,13 @@
 
 Record LLM, Claude Agent SDK, OpenAI, Vercel AI SDK, and MCP (`stdio` + Streamable HTTP) interactions once, scrub secrets and PII automatically before disk writes, and replay deterministically in TypeScript, Python (`pytest`), Docker, or GitHub Actions — with **zero** third-party runtime dependencies and **zero** telemetry.
 
+[![CI](https://github.com/evalvcr/evalvcr/actions/workflows/ci.yml/badge.svg)](https://github.com/evalvcr/evalvcr/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/evalvcr?color=10b981)](https://www.npmjs.com/package/evalvcr)
+[![PyPI](https://img.shields.io/pypi/v/evalvcr?color=3776ab)](https://pypi.org/project/evalvcr/)
+[![Docker Hub](https://img.shields.io/docker/v/evalvcr/evalvcr?sort=semver&label=docker)](https://hub.docker.com/r/evalvcr/evalvcr)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
-[![Node >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
-[![Python >= 3.10](https://img.shields.io/badge/python-%3E%3D3.10-3776ab.svg)](python/evalvcr/pyproject.toml)
 
-**[Documentation](https://evalvcr.mintlify.site)** · **[Interactive Playground](https://evalvcr.vercel.app)** · **[npm](https://www.npmjs.com/package/evalvcr)** · **[Good First Issues](https://github.com/evalvcr/evalvcr/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**
+**[Documentation](https://evalvcr.mintlify.site)** · **[Interactive Playground](https://evalvcr.vercel.app)** · **[npm](https://www.npmjs.com/package/evalvcr)** · **[PyPI](https://pypi.org/project/evalvcr/)** · **[Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr)** · **[Good First Issues](https://github.com/evalvcr/evalvcr/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**
 
 </div>
 
@@ -20,16 +22,16 @@ Record LLM, Claude Agent SDK, OpenAI, Vercel AI SDK, and MCP (`stdio` + Streamab
 
 ## Why `evalvcr`?
 
-Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down when tests hit live model APIs: runs become flaky, slow, expensive, and unsafe to run on pull requests.
+Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down when suites call live model APIs: runs turn flaky, slow, expensive, and unsafe to execute on untrusted pull requests.
 
-`evalvcr` solves this with **open, deterministic VCR cassettes (`evalvcr.cassette.v1`)** and **structured evaluation reports (`evalvcr.report.v1`)** that work identically across TypeScript and Python:
+`evalvcr` solves this with **open, deterministic VCR cassettes (`evalvcr.cassette.v1`)** and **structured evaluation reports (`evalvcr.report.v1`)** shared identically across TypeScript and Python:
 
-- **Zero External Runtime Dependencies:** `evalvcr`, `@evalvcr/scorers`, `@evalvcr/storage-neon`, `@evalvcr/playground`, and Python `evalvcr` run on Node `>= 20` / Python `>= 3.10` standard libraries alone.
+- **Zero External Runtime Dependencies:** `evalvcr`, `@evalvcr/scorers`, `@evalvcr/storage-neon`, `@evalvcr/playground`, and Python `evalvcr` run on Node `>= 20` and Python `>= 3.10` standard libraries alone.
 - **Pre-Disk Secret & PII Scrubbing:** A deterministic 7-step ASCII scrubber redacts sensitive headers, PEM keys, database passwords, API/Bearer tokens, SSNs, Luhn-validated payment cards, and email addresses *before* writing cassettes and *before* hashing fingerprints.
-- **Strict Drift Detection:** `strict` mode enforces exact `seq` ordering and canonical JSON (JCS-aligned) SHA-256 fingerprints, emitting field-level diffs when prompts, tools, or MCP params drift.
+- **Strict Drift Detection:** `strict` mode enforces exact `seq` ordering and canonical JSON (JCS-aligned) SHA-256 fingerprints, emitting field-level diffs when prompts, tools, or MCP parameters drift.
 - **MCP + Multi-SDK Native:** Intercepts MCP Client & Server (`stdio` and Streamable HTTP JSON-RPC 2.0), Vercel AI SDK (`wrapAISDKModel`), Anthropic / Claude Agent SDK (`wrapAnthropic`, `wrapClaudeAgent`), OpenAI (`wrapOpenAI`), and `fetch` (`createVCRFetch`).
-- **14 Atomic Deterministic Scorers + Security Guards:** Exact match, contains, JSON schema, Levenshtein similarity, tool-call accuracy/order, latency/token budgets, 5 deterministic security/integrity guards, and cached `llmJudge`.
-- **Smooth `evalite` Migration:** Includes `evalvcr/evalite-compat` and `evalvcr migrate-evalite` (`--dry-run` / `--write`).
+- **14 Atomic Scorers (13 Deterministic + Cached `llmJudge`):** Exact match, contains, JSON Schema, Levenshtein similarity, tool-call accuracy/order, latency/token budgets, 5 SARIF-compatible security/integrity guards, and SHA-256 cached `llmJudge`.
+- **Smooth `evalite` Migration:** Ships `evalvcr/evalite-compat` and `evalvcr migrate-evalite` (`--dry-run` / `--write`).
 
 ---
 
@@ -41,7 +43,7 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 | Pre-disk Secret & PII Scrubbing | Yes (7-step) | No | No | No |
 | MCP `stdio` + Streamable HTTP JSON-RPC 2.0 Replay | Yes | No | Partial (live LLM) | No |
 | Claude Agent SDK + Anthropic + OpenAI + Vercel AI SDK | Yes | AI SDK focus | MCP only | Custom |
-| Local Zero-Config SQLite / JSON UI (`evalvcr serve`) | Yes | Separate server | No | No |
+| Local Zero-Config SQLite / JSON UI (`evalvcr serve`) | Yes | Yes (Vitest UI) | No | No |
 | Built-in Security & Integrity Guard Scorers + SARIF 2.1.0 | Yes | No | No | No |
 | Cross-Language Python + `pytest` Companion (Same Schemas) | Yes | No | No | No |
 | `evalite` Compatibility Layer & CLI Migrator | Yes | Native | No | No |
@@ -54,7 +56,7 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 npm install -D evalvcr @evalvcr/scorers
 ```
 
-Or clone this repository and run the offline MCP + LLM demo right away (zero API keys needed):
+Or clone this repository and run the offline MCP + LLM demo right away (no API keys required):
 
 ```bash
 git clone https://github.com/evalvcr/evalvcr.git
@@ -72,14 +74,27 @@ Suites: 1/1 passed | Cases: 2/2 passed | Avg Score: 100.0% | Pass Rate: 100.0%
 
 See [`examples/`](examples/) for runnable TypeScript and Python (`pytest`) demos.
 
-Create `evals/agent.eval.mjs` (or `.ts` on Node `>= 22.6`):
+Create `evals/agent.eval.mjs` (or `.ts` on Node `>= 22.6`). Leave `mode` unset inside `defineEval` so `--mode auto` records locally and `--mode strict` enforces CI without overriding CLI flags:
 
 ```js
 import { defineEval, wrapAISDKModel } from "evalvcr";
 import { toolCallAccuracy, secretLeakGuard } from "@evalvcr/scorers";
 
+// Replace with any Vercel AI SDK LanguageModel, e.g. openai("gpt-4o-mini")
+const demoModel = {
+  provider: "openai",
+  modelId: "gpt-4o-mini",
+  async doGenerate({ prompt }) {
+    return {
+      text: `Forecast for ${prompt}: 28C sunny.`,
+      toolCalls: [{ name: "get_weather", args: { city: "Hanoi" } }],
+      usage: { promptTokens: 24, completionTokens: 12, totalTokens: 36 },
+      finishReason: "stop",
+    };
+  },
+};
+
 defineEval("weather-agent", {
-  mode: "auto", // records on first run, replays deterministically after
   scoreThreshold: 0.8,
   data: [
     {
@@ -90,7 +105,7 @@ defineEval("weather-agent", {
   ],
   scorers: [toolCallAccuracy(), secretLeakGuard()],
   async task(input, ctx) {
-    const model = wrapAISDKModel(myModel, ctx.vcr);
+    const model = wrapAISDKModel(demoModel, ctx.vcr);
     const res = await model.doGenerate({ prompt: input });
     return {
       text: res.text,
@@ -103,10 +118,10 @@ defineEval("weather-agent", {
 Run evaluations locally or in CI:
 
 ```bash
-# Run with default replay/auto behavior
+# Record on first run, replay on subsequent runs
 npx evalvcr run ./evals --mode auto
 
-# Enforce strict sequence + fingerprint matching in CI
+# Enforce strict sequence + SHA-256 fingerprint matching in CI
 npx evalvcr run ./evals --mode strict --threshold 0.8 --fail-on error
 
 # Open the built-in local Web UI (SQLite on Node 22.5+, JSON fallback on Node 20)
@@ -120,36 +135,46 @@ npx evalvcr serve --host 127.0.0.1 --port 4310
 `python/evalvcr` requires only Python `>= 3.10` stdlib (`pytest` is optional):
 
 ```bash
+pip install "evalvcr[pytest]"
+# Or pure stdlib without pytest:
 pip install evalvcr
 ```
+
+Omit `mode` from `@pytest.mark.evalvcr(...)` so `--evalvcr-mode=auto` records locally and `--evalvcr-mode=strict` enforces CI:
 
 ```python
 import pytest
 from evalvcr import CassetteVCR, exact_match
 
-@pytest.mark.evalvcr(mode="auto", cassette="weather-agent")
-def test_agent_replay(evalvcr_cassette: CassetteVCR):
+
+@pytest.mark.evalvcr(cassette="weather-agent")
+def test_agent_replay(evalvcr_cassette: CassetteVCR) -> None:
     interaction = evalvcr_cassette.interact(
         kind="llm.chat",
         provider="anthropic",
         request={"method": "POST", "target": "/v1/messages", "body": {"prompt": "hi"}},
         execute=lambda: {"response": {"status": 200, "sdk": {"text": "hello"}}},
     )
-    assert exact_match()({"output": interaction["response"]["sdk"]["text"], "expected": "hello"})["score"] == 1.0
+    res = exact_match()({"output": interaction["response"]["sdk"]["text"], "expected": "hello"})
+    assert res["score"] == 1.0
 ```
 
-Run via `pytest` or `unittest`:
+Run via `pytest` (for `@pytest.mark.evalvcr` tests) or `python -m evalvcr run` (for `define_eval` suites):
 
 ```bash
+# Record once locally, then enforce strict replay in CI
+pytest --evalvcr-mode=auto --evalvcr-cassette-dir=.evalvcr/cassettes
 pytest --evalvcr-mode=strict --evalvcr-cassette-dir=.evalvcr/cassettes
-python -m evalvcr run ./evals --mode replay
+
+# Or execute define_eval() suites directly via CLI
+python -m evalvcr run ./evals --mode strict
 ```
 
-Cassettes recorded in TypeScript replay in Python and vice versa with identical JCS canonical JSON + SHA-256 fingerprints.
+Cassettes recorded in TypeScript replay strictly in Python and vice versa with identical JCS canonical JSON + SHA-256 fingerprints.
 
 ---
 
-## CLI Reference
+## CLI & Docker
 
 ```text
 evalvcr run [paths...] [options]
@@ -168,23 +193,30 @@ evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--cassette-dir 
 evalvcr inspect <file.json> [--format pretty|json] [--json]
 evalvcr scrub <cassette.json> [--write]
 evalvcr export <report.json> --format <sarif|markdown|json> [--json] [--output <file>]
+evalvcr --version
+```
+
+Run via the official multi-arch (`linux/amd64`, `linux/arm64`) non-root container image on Docker Hub:
+
+```bash
+docker run --rm -v "$(pwd):/workspace" evalvcr/evalvcr:latest run ./evals --mode strict
 ```
 
 Exit codes: `0` = passed, `1` = evaluation threshold / drift / `--fail-on` failure, `2` = invalid CLI usage, missing file, or malformed schema (concise error on `stderr`, no stack trace).
 
 ---
 
-## Packages & Companion Surfaces
+## Packages & Integrations
 
-| Component | Package / Path | Purpose |
-| :--- | :--- | :--- |
-| Core Engine & CLI | `evalvcr` (`packages/core`) | VCR engine, 7-step scrubber, runner, interceptors, storage, local Web UI, CLI |
-| Atomic Scorers | `@evalvcr/scorers` (`packages/scorers`) | 14 atomic scorers (`exactMatch`, `contains`, `jsonSchema`, `toolCallAccuracy`, `toolCallOrder`, `latencyBudget`, `tokenCostBudget`, `levenshteinSimilarity`, 5 security/integrity guards, cached `llmJudge`) |
-| Neon Adapter | `@evalvcr/storage-neon` (`packages/storage-neon`) | Optional Neon Postgres PR-branch history storage (`NEON_SCHEMA_SQL`, `NeonStorageAdapter`, `createHttpSqlExecutor`, `resolveBranchContext`) |
-| Python SDK | `evalvcr` (`python/evalvcr`) | Pure-Python stdlib VCR engine, scorers, CLI, and `pytest11` plugin |
-| Playground | `@evalvcr/playground` (`apps/playground`) | Interactive client-side trace waterfall, drift diff, security findings, Markdown PR summary, and SVG badge inspector ([Live](https://evalvcr.vercel.app)) |
-| GitHub Action | `action.yml` (`action/`) | Composite action writing Step Summary, SARIF 2.1.0, outputs, and opt-in sticky PR comments |
-| Container | `Dockerfile` | Multi-stage `node:22-alpine` non-root CLI image |
+| Component | Package / Path | Registry / Link | Purpose |
+| :--- | :--- | :--- | :--- |
+| Core Engine & CLI | `evalvcr` (`packages/core`) | [npm](https://www.npmjs.com/package/evalvcr) | VCR engine, 7-step scrubber, runner, interceptors, storage, local Web UI, CLI |
+| Atomic Scorers | `@evalvcr/scorers` (`packages/scorers`) | [npm](https://www.npmjs.com/package/@evalvcr/scorers) | 14 scorers (8 quality/tool/budget, 5 SARIF security/integrity guards, cached `llmJudge`) |
+| Neon Adapter | `@evalvcr/storage-neon` (`packages/storage-neon`) | [npm](https://www.npmjs.com/package/@evalvcr/storage-neon) | Optional Neon Postgres PR-branch run history storage |
+| Python SDK | `evalvcr` (`python/evalvcr`) | [PyPI](https://pypi.org/project/evalvcr/) | Pure-Python stdlib VCR engine, scorers, CLI, and `pytest11` plugin |
+| Playground | `@evalvcr/playground` (`apps/playground`) | [Live App](https://evalvcr.vercel.app) | Browser-isolated (`connect-src 'none'`) trace waterfall, drift diff, security findings, CSV/Markdown/SVG studio |
+| GitHub Action | `action.yml` (`action/`) | [Source](action.yml) | Composite action writing Step Summary, SARIF 2.1.0, outputs, and opt-in sticky PR comments |
+| Container | `Dockerfile` | [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr) | Multi-arch `node:22-alpine` non-root CLI image |
 
 ---
 
@@ -204,7 +236,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: evalvcr/evalvcr@v0.1.1
+      - uses: evalvcr/evalvcr@v0.1.2
         with:
           paths: ./evals
           mode: strict
@@ -217,23 +249,23 @@ jobs:
 
 ## Documentation
 
-Full guides are live at **[evalvcr.mintlify.site](https://evalvcr.mintlify.site)** and mirrored under [`docs/`](docs/):
+Full guides are live at **[evalvcr.mintlify.site](https://evalvcr.mintlify.site)** and maintained under [`docs/`](docs/):
 
-- [Introduction](docs/index.mdx)
-- [Quickstart](docs/quickstart.mdx)
-- [CLI Reference](docs/cli.mdx)
-- [VCR Cassettes & Scrubbing](docs/vcr-cassettes.mdx)
-- [MCP & SDK Interceptors](docs/mcp-and-sdks.mdx)
-- [Scorers & Security Guards](docs/scorers.mdx)
-- [Python & pytest Companion](docs/python.mdx)
-- [GitHub Action & CI](docs/ci-and-action.mdx)
-- [Migrating from Evalite](docs/migration-evalite.mdx)
+- [Introduction](https://evalvcr.mintlify.site/index)
+- [Quickstart](https://evalvcr.mintlify.site/quickstart)
+- [CLI Reference](https://evalvcr.mintlify.site/cli)
+- [VCR Cassettes & Scrubbing](https://evalvcr.mintlify.site/vcr-cassettes)
+- [MCP & SDK Interceptors](https://evalvcr.mintlify.site/mcp-and-sdks)
+- [Scorers & Security Guards](https://evalvcr.mintlify.site/scorers)
+- [Python & pytest Companion](https://evalvcr.mintlify.site/python)
+- [GitHub Action & CI](https://evalvcr.mintlify.site/ci-and-action)
+- [Migrating from Evalite](https://evalvcr.mintlify.site/migration-evalite)
 
 ---
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, the 40–80 line atomic scorer guide, and cross-language TS/Python schema parity rules. Security disclosures follow [SECURITY.md](SECURITY.md), and release history is tracked in [CHANGELOG.md](CHANGELOG.md).
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, writing new scorers, and maintaining TS/Python schema parity. Security disclosures follow [SECURITY.md](SECURITY.md), and releases are tracked in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

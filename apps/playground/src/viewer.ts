@@ -3,7 +3,7 @@
 
 import { buildBadgeSpecFromArtifact, generateSvgBadge } from "./badge";
 import { escapeHtml, highlightJson, highlightRedactedText } from "./highlight";
-import { generateMarkdownSummary } from "./markdown";
+import { collectReportFindings, generateMarkdownSummary } from "./markdown";
 import { SAMPLE_PRESETS, type SampleId } from "./samples";
 import {
   computeCassetteDrift,
@@ -16,15 +16,13 @@ import type {
   CassetteV1,
   FindingSeverity,
   LoadedArtifact,
-  ReportV1,
-  SecurityFindingV1,
   TimelineEntry,
 } from "./types";
 
 export { escapeHtml };
 
 type ActiveTab = "timeline" | "diff" | "findings" | "export";
-type SpanFilter = "all" | "llm" | "mcp" | "tool" | "eval" | "error";
+type SpanFilter = "all" | "llm" | "mcp" | "tool" | "eval" | "http" | "custom" | "error";
 
 interface PlaygroundState {
   theme: "dark" | "light";
@@ -45,22 +43,22 @@ interface PlaygroundState {
 }
 
 const ICONS = {
-  logo: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8.5" cy="12" r="2.2"/><circle cx="15.5" cy="12" r="2.2"/><line x1="10.7" y1="12" x2="13.3" y2="12"/></svg>`,
-  lock: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
-  upload: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
-  book: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
-  github: `<svg class="icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.73 0 0 .84-.28 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/></svg>`,
-  sun: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
-  moon: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
-  search: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
-  copy: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
-  download: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
-  layers: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
-  diff: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>`,
-  shield: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
-  share: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`,
-  close: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
-  check: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+  logo: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8.5" cy="12" r="2.2"/><circle cx="15.5" cy="12" r="2.2"/><line x1="10.7" y1="12" x2="13.3" y2="12"/></svg>`,
+  lock: `<svg class="icon icon-sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+  upload: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+  book: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+  github: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.73 0 0 .84-.28 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/></svg>`,
+  sun: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
+  moon: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
+  search: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+  copy: `<svg class="icon icon-sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  download: `<svg class="icon icon-sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  layers: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
+  diff: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>`,
+  shield: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+  share: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`,
+  close: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+  check: `<svg class="icon icon-sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
 };
 
 function formatJson(value: unknown): string {
@@ -85,25 +83,6 @@ function artifactFromPreset(presetId: SampleId): {
   throw new Error(`Built-in sample "${presetId}" failed validation`);
 }
 
-function collectReportFindings(report: ReportV1): SecurityFindingV1[] {
-  if (report.findings.length > 0) {
-    return report.findings;
-  }
-  const collected: SecurityFindingV1[] = [];
-  for (const suite of report.suites) {
-    for (const c of suite.cases) {
-      for (const trial of c.trials) {
-        for (const score of trial.scores) {
-          if (score.findings) {
-            collected.push(...score.findings);
-          }
-        }
-      }
-    }
-  }
-  return collected;
-}
-
 function getTimelineSummary(artifact: LoadedArtifact) {
   if (artifact.kind === "report") {
     return buildTimelineFromReport(artifact.report);
@@ -112,6 +91,20 @@ function getTimelineSummary(artifact: LoadedArtifact) {
     return buildTimelineFromCassette(artifact.cassette);
   }
   return buildTimelineFromCassette(artifact.actual);
+}
+
+export function resolveSelectedEntry(
+  visible: readonly TimelineEntry[],
+  selectedEntryId: string | null
+): TimelineEntry | null {
+  if (visible.length === 0) {
+    return null;
+  }
+  return (
+    visible.find((e) => e.id === selectedEntryId) ??
+    visible.find((e) => e.status === "error") ??
+    visible[0]
+  );
 }
 
 export const TIMELINE_CSV_COLUMNS = [
@@ -126,11 +119,17 @@ export const TIMELINE_CSV_COLUMNS = [
   "costUsd",
 ] as const;
 
-export function escapeCsvField(value: string | number | undefined | null): string {
+export function escapeCsvField(
+  value: string | number | undefined | null
+): string {
   if (value === undefined || value === null) {
     return "";
   }
-  const str = String(value);
+  let str = String(value);
+  // Mitigate CSV/spreadsheet formula injection (CWE-1236) on string fields.
+  if (typeof value === "string" && /^[\t\r]*[=+\-@]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replaceAll('"', '""')}"`;
   }
@@ -155,6 +154,15 @@ export function serializeTimelineCsv(entries: readonly TimelineEntry[]): string 
       .join(",")
   );
   return [header, ...rows].join("\r\n");
+}
+
+function slugifyFilename(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return slug || "artifact";
 }
 
 export function filterEntries(
@@ -202,7 +210,7 @@ function sampleShortTag(id: SampleId): string {
 
 function renderTreeGuides(depth: number): string {
   if (depth <= 0) return "";
-  let html = `<span class="tree-indent">`;
+  let html = `<span class="tree-indent" aria-hidden="true">`;
   for (let i = 0; i < depth; i++) {
     const isLast = i === depth - 1;
     html += `<span class="tree-guide ${isLast ? "tree-guide-last" : ""}"></span>`;
@@ -223,10 +231,7 @@ function renderTimelineSection(state: PlaygroundState): string {
     state.spanQuery
   );
 
-  let selected = visible.find((e) => e.id === state.selectedEntryId) ?? null;
-  if (!selected && visible.length > 0) {
-    selected = visible.find((e) => e.status === "error") ?? visible[0];
-  }
+  const selected = resolveSelectedEntry(visible, state.selectedEntryId);
 
   const countBy = (fn: (e: TimelineEntry) => boolean) =>
     summary.entries.filter(fn).length;
@@ -237,6 +242,8 @@ function renderTimelineSection(state: PlaygroundState): string {
     { id: "mcp", label: "MCP", count: countBy((e) => e.kind === "mcp") },
     { id: "tool", label: "Tool", count: countBy((e) => e.kind === "tool") },
     { id: "eval", label: "Eval", count: countBy((e) => e.kind === "eval") },
+    { id: "http", label: "HTTP", count: countBy((e) => e.kind === "http") },
+    { id: "custom", label: "Custom", count: countBy((e) => e.kind === "custom") },
     {
       id: "error",
       label: "Errors",
@@ -252,6 +259,7 @@ function renderTimelineSection(state: PlaygroundState): string {
         type="button"
         class="filter-pill ${state.spanFilter === spec.id ? "active" : ""}"
         data-span-filter="${spec.id}"
+        aria-pressed="${state.spanFilter === spec.id ? "true" : "false"}"
       >
         ${escapeHtml(spec.label)} <span class="mono">${spec.count}</span>
       </button>
@@ -299,7 +307,13 @@ function renderTimelineSection(state: PlaygroundState): string {
               .join(" ");
 
             return `
-              <button type="button" class="${rowClasses}" data-entry-id="${escapeHtml(entry.id)}">
+              <button
+                type="button"
+                role="option"
+                aria-selected="${isSelected ? "true" : "false"}"
+                class="${rowClasses}"
+                data-entry-id="${escapeHtml(entry.id)}"
+              >
                 <span class="wf-tree-cell">
                   ${renderTreeGuides(entry.depth)}
                   <span class="kind-chip kind-${escapeHtml(entry.kind)}">${escapeHtml(entry.kind)}</span>
@@ -308,7 +322,7 @@ function renderTimelineSection(state: PlaygroundState): string {
                     <span class="wf-sub">${escapeHtml(entry.sublabel)}</span>
                   </span>
                 </span>
-                <span class="wf-track" title="start ${Math.round(entry.startMs)}ms · duration ${Math.round(entry.durationMs)}ms">
+                <span class="wf-track" aria-hidden="true" title="start ${Math.round(entry.startMs)}ms · duration ${Math.round(entry.durationMs)}ms">
                   <span class="wf-bar" style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%;background:${barColor}"></span>
                 </span>
                 <span class="wf-duration ${entry.status === "error" ? "wf-duration-err" : ""}">
@@ -375,10 +389,10 @@ function renderTimelineSection(state: PlaygroundState): string {
           aria-label="Filter spans"
           value="${escapeHtml(state.spanQuery)}"
         />
-        <span class="kbd search-kbd">/</span>
+        <span class="kbd search-kbd" aria-hidden="true">/</span>
       </div>
       <div class="waterfall-toolbar-actions">
-        <div class="filter-pills">${filterButtons}</div>
+        <div class="filter-pills" role="group" aria-label="Span kind filters">${filterButtons}</div>
         <button
           type="button"
           class="btn btn-xs"
@@ -395,7 +409,7 @@ function renderTimelineSection(state: PlaygroundState): string {
       <div class="waterfall-pane">
         <div class="ruler-row">
           <span>Span / Operation (${visible.length}/${summary.entries.length})</span>
-          <span class="ruler-axis">
+          <span class="ruler-axis" aria-hidden="true">
             ${ticks.map((t) => `<span>${t}</span>`).join("")}
           </span>
           <span class="ruler-right">Duration</span>
@@ -434,28 +448,30 @@ function renderDriftRows(
       const body =
         entry.diffs.length > 0
           ? `
-            <table class="diff-table">
-              <thead>
-                <tr>
-                  <th style="width:24%">Field Path</th>
-                  <th style="width:38%">Expected (Baseline)</th>
-                  <th style="width:38%">Actual (Replay)</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${entry.diffs
-                  .map(
-                    (d) => `
+            <div class="table-scroll">
+              <table class="diff-table">
+                <thead>
                   <tr>
-                    <td><code>${escapeHtml(d.path)}</code></td>
-                    <td class="cell-expected"><span class="diff-sign diff-sign-del">−</span><code>${highlightJson(d.expected)}</code></td>
-                    <td class="cell-actual"><span class="diff-sign diff-sign-add">+</span><code>${highlightJson(d.actual)}</code></td>
+                    <th style="width:24%">Field Path</th>
+                    <th style="width:38%">Expected (Baseline)</th>
+                    <th style="width:38%">Actual (Replay)</th>
                   </tr>
-                `
-                  )
-                  .join("")}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  ${entry.diffs
+                    .map(
+                      (d) => `
+                    <tr>
+                      <td><code>${escapeHtml(d.path)}</code></td>
+                      <td class="cell-expected"><span class="diff-sign diff-sign-del" aria-hidden="true">−</span><code>${highlightJson(d.expected)}</code></td>
+                      <td class="cell-actual"><span class="diff-sign diff-sign-add" aria-hidden="true">+</span><code>${highlightJson(d.actual)}</code></td>
+                    </tr>
+                  `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
           `
           : `
             <div class="diff-body">
@@ -514,7 +530,8 @@ function renderDiffSection(state: PlaygroundState): string {
           </div>
         </div>
         <div class="diff-body">
-          <textarea id="actual-cassette-input" class="mono-input" placeholder="Paste actual evalvcr.cassette.v1 JSON here..."></textarea>
+          <label class="sr-only" for="actual-cassette-input">Actual Cassette v1 JSON payload</label>
+          <textarea id="actual-cassette-input" class="mono-input" aria-label="Actual Cassette v1 JSON payload" placeholder="Paste actual evalvcr.cassette.v1 JSON here..."></textarea>
         </div>
       </div>
     `;
@@ -538,24 +555,26 @@ function renderDiffSection(state: PlaygroundState): string {
           : diffs.length === 0
             ? `<div class="diff-body"><span class="status-badge status-ok">Exact structural match with expected</span></div>`
             : `
-              <table class="diff-table">
-                <thead>
-                  <tr><th style="width:24%">Path</th><th style="width:38%">Expected</th><th style="width:38%">Actual</th></tr>
-                </thead>
-                <tbody>
-                  ${diffs
-                    .map(
-                      (d) => `
-                    <tr>
-                      <td><code>${escapeHtml(d.path)}</code></td>
-                      <td class="cell-expected"><span class="diff-sign diff-sign-del">−</span><code>${highlightJson(d.expected)}</code></td>
-                      <td class="cell-actual"><span class="diff-sign diff-sign-add">+</span><code>${highlightJson(d.actual)}</code></td>
-                    </tr>
-                  `
-                    )
-                    .join("")}
-                </tbody>
-              </table>
+              <div class="table-scroll">
+                <table class="diff-table">
+                  <thead>
+                    <tr><th style="width:24%">Path</th><th style="width:38%">Expected</th><th style="width:38%">Actual</th></tr>
+                  </thead>
+                  <tbody>
+                    ${diffs
+                      .map(
+                        (d) => `
+                      <tr>
+                        <td><code>${escapeHtml(d.path)}</code></td>
+                        <td class="cell-expected"><span class="diff-sign diff-sign-del" aria-hidden="true">−</span><code>${highlightJson(d.expected)}</code></td>
+                        <td class="cell-actual"><span class="diff-sign diff-sign-add" aria-hidden="true">+</span><code>${highlightJson(d.actual)}</code></td>
+                      </tr>
+                    `
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
             `;
 
       caseCards.push(`
@@ -578,7 +597,7 @@ function renderDiffSection(state: PlaygroundState): string {
       <div class="section-head">
         <div>
           <h3 class="section-title">Case Expected vs Actual Diffs</h3>
-          <div class="section-hint">Structural diffs across ${artifact.report.summary.casesTotal} case(s). Switch to Strict Drift sample above for wire-level cassette diffs.</div>
+          <div class="section-hint">Structural diffs across ${artifact.report.summary.casesTotal} case(s). Switch to Replay Drift Demo above for wire-level cassette diffs.</div>
         </div>
       </div>
       ${caseCards.join("") || '<div class="empty-state">No cases in report.</div>'}
@@ -602,7 +621,7 @@ function renderFindingsSection(state: PlaygroundState): string {
           sev === "all"
             ? allFindings.length
             : allFindings.filter((f) => f.severity === sev).length;
-        return `<button type="button" class="filter-pill ${findingFilter === sev ? "active" : ""}" data-finding-filter="${sev}">${escapeHtml(sev.toUpperCase())} <span class="mono">${count}</span></button>`;
+        return `<button type="button" class="filter-pill ${findingFilter === sev ? "active" : ""}" data-finding-filter="${sev}" aria-pressed="${findingFilter === sev ? "true" : "false"}">${escapeHtml(sev.toUpperCase())} <span class="mono">${count}</span></button>`;
       })
       .join("");
 
@@ -640,7 +659,7 @@ function renderFindingsSection(state: PlaygroundState): string {
             <h3 class="section-title">Security &amp; Integrity Findings (SARIF 2.1.0 Compatible)</h3>
             <div class="section-hint">All evidence snippets are scrubbed before persistence and rendering.</div>
           </div>
-          <div class="filter-pills">${filterBtns}</div>
+          <div class="filter-pills" role="group" aria-label="Finding severity filters">${filterBtns}</div>
         </div>
         ${cards}
       </div>
@@ -687,7 +706,7 @@ function renderFindingsSection(state: PlaygroundState): string {
       <div class="section-head">
         <div>
           <h3 class="section-title">Pre-Disk Secret &amp; PII Scrubbing Audit</h3>
-          <div class="section-hint">Switch to a Report v1 sample to inspect scorer security guards (<code>evalvcr/secret-leak</code>, <code>evalvcr/prompt-injection</code>, etc.).</div>
+          <div class="section-hint">Switch to Security Fail Demo to inspect scorer security guards (<code>evalvcr/secret-leak</code>, <code>evalvcr/prompt-injection</code>, etc.).</div>
         </div>
       </div>
       ${scrubbedCards}
@@ -716,7 +735,8 @@ function renderExportSection(state: PlaygroundState): string {
               ${ICONS.copy} Copy Markdown
             </button>
           </div>
-          <textarea id="pr-markdown-output" class="mono-input" readonly rows="15"></textarea>
+          <label class="sr-only" for="pr-markdown-output">Markdown PR Summary</label>
+          <textarea id="pr-markdown-output" class="mono-input" aria-label="Markdown PR Summary" readonly rows="15"></textarea>
         </div>
 
         <div class="studio-card">
@@ -746,10 +766,16 @@ function renderKpis(artifact: LoadedArtifact): string {
   if (artifact.kind === "report") {
     const r = artifact.report;
     const ok = r.status === "passed";
+    const { error: errCnt, warning: warnCnt, info: infoCnt } =
+      r.summary.findingsBySeverity;
+    const findingsSub =
+      r.summary.findingsCount === 0
+        ? "Clean · 0 issues"
+        : `${errCnt} err · ${warnCnt} warn · ${infoCnt} info`;
     return `
       <section class="kpi-strip" aria-label="Run Telemetry">
         <div class="kpi-cell">
-          <div class="kpi-label">Status <span class="dot ${ok ? "dot-ok" : "dot-err"}"></span></div>
+          <div class="kpi-label">Status <span class="dot ${ok ? "dot-ok" : "dot-err"}" aria-hidden="true"></span></div>
           <div class="kpi-value"><span class="status-badge ${ok ? "status-ok" : "status-err"}">${escapeHtml(r.status)}</span></div>
           <div class="kpi-sub">mode=${escapeHtml(r.mode)} · exit=${r.exitCode}</div>
         </div>
@@ -776,7 +802,7 @@ function renderKpis(artifact: LoadedArtifact): string {
         <div class="kpi-cell">
           <div class="kpi-label">Findings</div>
           <div class="kpi-value">${r.summary.findingsCount}</div>
-          <div class="kpi-sub">${r.summary.findingsBySeverity.error} err · ${r.summary.findingsBySeverity.warning} warn</div>
+          <div class="kpi-sub">${findingsSub}</div>
         </div>
       </section>
     `;
@@ -788,7 +814,7 @@ function renderKpis(artifact: LoadedArtifact): string {
     return `
       <section class="kpi-strip" aria-label="Cassette Telemetry">
         <div class="kpi-cell">
-          <div class="kpi-label">Artifact <span class="dot dot-mcp"></span></div>
+          <div class="kpi-label">Artifact <span class="dot dot-mcp" aria-hidden="true"></span></div>
           <div class="kpi-value"><span class="status-badge status-info">CASSETTE v1</span></div>
           <div class="kpi-sub">${escapeHtml(c.name)}</div>
         </div>
@@ -825,7 +851,7 @@ function renderKpis(artifact: LoadedArtifact): string {
   return `
     <section class="kpi-strip" aria-label="Drift Telemetry">
       <div class="kpi-cell">
-        <div class="kpi-label">Strict Replay <span class="dot ${drift.hasDrift ? "dot-err" : "dot-ok"}"></span></div>
+        <div class="kpi-label">Strict Replay <span class="dot ${drift.hasDrift ? "dot-err" : "dot-ok"}" aria-hidden="true"></span></div>
         <div class="kpi-value"><span class="status-badge ${drift.hasDrift ? "status-err" : "status-ok"}">${drift.hasDrift ? "DRIFT" : "MATCH"}</span></div>
         <div class="kpi-sub">${escapeHtml(artifact.name)}</div>
       </div>
@@ -859,7 +885,7 @@ function renderKpis(artifact: LoadedArtifact): string {
 }
 
 export function mountPlayground(root: HTMLElement): void {
-  const initial = artifactFromPreset("report-findings");
+  const initial = artifactFromPreset("report-passing");
   const prefersLight =
     typeof window !== "undefined" &&
     window.matchMedia?.("(prefers-color-scheme: light)").matches;
@@ -874,14 +900,11 @@ export function mountPlayground(root: HTMLElement): void {
   }
 
   const initialEntries = getTimelineSummary(initial.artifact).entries;
-  const firstInteresting =
-    initialEntries.find((e) => e.status === "error")?.id ??
-    initialEntries[0]?.id ??
-    null;
+  const firstInteresting = resolveSelectedEntry(initialEntries, null)?.id ?? null;
 
   const state: PlaygroundState = {
     theme: storedTheme,
-    activeSampleId: "report-findings",
+    activeSampleId: "report-passing",
     activeTab: "timeline",
     loaderOpen: false,
     artifact: initial.artifact,
@@ -898,14 +921,23 @@ export function mountPlayground(root: HTMLElement): void {
   };
 
   let copyTimer: number | null = null;
+  const updateToastDom = () => {
+    const pill = root.querySelector<HTMLElement>("#toast-pill");
+    if (!pill) return;
+    pill.innerHTML = state.copyStatus
+      ? `${ICONS.check} ${escapeHtml(state.copyStatus)}`
+      : "";
+  };
+
   const setToast = (msg: string) => {
     state.copyStatus = msg;
+    updateToastDom();
     if (copyTimer !== null) {
       window.clearTimeout(copyTimer);
     }
     copyTimer = window.setTimeout(() => {
       state.copyStatus = "";
-      render();
+      updateToastDom();
     }, 2600);
   };
 
@@ -920,9 +952,7 @@ export function mountPlayground(root: HTMLElement): void {
 
   const pickDefaultEntry = (artifact: LoadedArtifact): string | null => {
     const entries = getTimelineSummary(artifact).entries;
-    return (
-      entries.find((e) => e.status === "error")?.id ?? entries[0]?.id ?? null
-    );
+    return resolveSelectedEntry(entries, null)?.id ?? null;
   };
 
   const loadJsonText = (rawText: string, sourceLabel: string) => {
@@ -938,27 +968,27 @@ export function mountPlayground(root: HTMLElement): void {
     state.activeSampleId = "custom";
     state.artifact = res.artifact;
     state.customActualCassette = null;
+    state.findingFilter = "all";
     state.spanFilter = "all";
     state.spanQuery = "";
     state.selectedEntryId = pickDefaultEntry(res.artifact);
     state.loaderOpen = false;
-    if (res.artifact.kind === "drift-pair") {
-      state.activeTab = "diff";
-    }
-    setToast(`Loaded ${sourceLabel}`);
+    state.activeTab = res.artifact.kind === "drift-pair" ? "diff" : "timeline";
     render();
+    setToast(`Loaded ${sourceLabel}`);
   };
 
   const copyText = async (text: string, label: string) => {
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
+        setToast(`${label} copied`);
+      } else {
+        setToast(`Clipboard unavailable — select and copy ${label}`);
       }
-      setToast(`${label} copied`);
     } catch {
       setToast(`Select and copy ${label}`);
     }
-    render();
   };
 
   const readFileAndLoad = (file: File) => {
@@ -970,8 +1000,9 @@ export function mountPlayground(root: HTMLElement): void {
     reader.readAsText(file);
   };
 
-  // Global drag-and-drop and keyboard navigation (bound once per mount)
   let dragDepth = 0;
+  let isComposingSearch = false;
+
   const toggleDragOverlay = (visible: boolean) => {
     const overlay = root.querySelector<HTMLElement>("#window-drag-overlay");
     if (overlay) {
@@ -1010,6 +1041,10 @@ export function mountPlayground(root: HTMLElement): void {
   });
 
   window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      return;
+    }
+
     const target = e.target as HTMLElement | null;
     const isTyping =
       target?.tagName === "INPUT" ||
@@ -1061,14 +1096,12 @@ export function mountPlayground(root: HTMLElement): void {
       );
       if (visible.length === 0) return;
       e.preventDefault();
-      const idx = visible.findIndex((item) => item.id === state.selectedEntryId);
+      const current = resolveSelectedEntry(visible, state.selectedEntryId);
+      const idx = current ? visible.findIndex((item) => item.id === current.id) : 0;
       const step = e.key === "ArrowDown" || e.key === "j" ? 1 : -1;
-      const nextIdx =
-        idx < 0
-          ? 0
-          : Math.min(visible.length - 1, Math.max(0, idx + step));
+      const nextIdx = Math.min(visible.length - 1, Math.max(0, idx + step));
       const nextEntry = visible[nextIdx];
-      if (nextEntry && nextEntry.id !== state.selectedEntryId) {
+      if (nextEntry && nextEntry.id !== current?.id) {
         state.selectedEntryId = nextEntry.id;
         render();
       }
@@ -1099,7 +1132,17 @@ export function mountPlayground(root: HTMLElement): void {
               state.customActualCassette
             ).entries.filter((e) => e.status !== "match").length
           : state.artifact.kind === "report"
-            ? state.artifact.report.summary.casesFailed
+            ? state.artifact.report.suites.reduce(
+                (acc, suite) =>
+                  acc +
+                  suite.cases.filter(
+                    (c) =>
+                      !c.passed ||
+                      (c.expected !== undefined &&
+                        diffValues(c.expected, c.output, "output").length > 0)
+                  ).length,
+                0
+              )
             : 0;
 
     const samplePills = SAMPLE_PRESETS.map(
@@ -1108,9 +1151,10 @@ export function mountPlayground(root: HTMLElement): void {
         type="button"
         class="sample-pill ${state.activeSampleId === preset.id ? "active" : ""}"
         data-sample-id="${escapeHtml(preset.id)}"
+        aria-pressed="${state.activeSampleId === preset.id ? "true" : "false"}"
         title="${escapeHtml(preset.subtitle)}"
       >
-        <span class="dot ${sampleDotClass(preset.id)}"></span>
+        <span class="dot ${sampleDotClass(preset.id)}" aria-hidden="true"></span>
         <span>${escapeHtml(preset.title)}</span>
         <span class="scenario-tag">${sampleShortTag(preset.id)}</span>
       </button>
@@ -1137,6 +1181,7 @@ export function mountPlayground(root: HTMLElement): void {
               <input id="file-picker" class="file-input-hidden" type="file" accept=".json,application/json" />
             </div>
             <div>
+              <label class="sr-only" for="json-paste-input">Paste evalvcr JSON payload</label>
               <textarea id="json-paste-input" class="mono-input" spellcheck="false" aria-label="Paste evalvcr JSON payload"></textarea>
               <div class="drawer-actions">
                 <div class="btn-group">
@@ -1179,12 +1224,16 @@ export function mountPlayground(root: HTMLElement): void {
     }
 
     root.innerHTML = `
-      <div class="drag-overlay" id="window-drag-overlay">
+      <div class="drag-overlay" id="window-drag-overlay" aria-hidden="true">
         <div class="drag-overlay-card">
           <div class="dropzone-icon" style="margin:0 auto 10px">${ICONS.upload}</div>
           <h3 style="margin:0 0 4px">Drop evalvcr JSON to inspect</h3>
           <p class="section-hint" style="margin:0">Cassettes, evaluation reports, or drift pairs are parsed locally in your browser.</p>
         </div>
+      </div>
+
+      <div class="toast-region" role="status" aria-live="polite">
+        <span class="toast-pill" id="toast-pill">${state.copyStatus ? `${ICONS.check} ${escapeHtml(state.copyStatus)}` : ""}</span>
       </div>
 
       <header class="topbar">
@@ -1193,23 +1242,27 @@ export function mountPlayground(root: HTMLElement): void {
             <span class="brand-logo">${ICONS.logo}</span>
             <span>evalvcr</span>
           </a>
-          <span class="crumb-sep">/</span>
-          <span class="crumb-page">Playground</span>
+          <span class="crumb-sep" aria-hidden="true">/</span>
+          <h1 class="crumb-page">Playground</h1>
           <span class="privacy-pill" title="Strict Content-Security-Policy (connect-src 'none') ensures cassettes and reports never leave your browser.">
             ${ICONS.lock} Local Browser · No Uploads
           </span>
         </div>
 
         <div class="topbar-right">
-          ${state.copyStatus ? `<span class="toast-pill">${ICONS.check} ${escapeHtml(state.copyStatus)}</span>` : ""}
-          <button type="button" class="btn ${state.loaderOpen ? "" : "btn-primary"}" data-action="toggle-loader">
+          <button
+            type="button"
+            class="btn ${state.loaderOpen ? "" : "btn-primary"}"
+            data-action="toggle-loader"
+            aria-expanded="${state.loaderOpen ? "true" : "false"}"
+          >
             ${ICONS.upload} ${state.loaderOpen ? "Hide Loader" : "Load JSON"}
           </button>
-          <a class="nav-link" href="https://evalvcr.mintlify.site" target="_blank" rel="noopener noreferrer">
-            ${ICONS.book} Docs
+          <a class="nav-link" href="https://evalvcr.mintlify.site" target="_blank" rel="noopener noreferrer" aria-label="Documentation">
+            ${ICONS.book} <span class="nav-link-label">Docs</span>
           </a>
-          <a class="nav-link" href="https://github.com/evalvcr/evalvcr" target="_blank" rel="noopener noreferrer">
-            ${ICONS.github} GitHub
+          <a class="nav-link" href="https://github.com/evalvcr/evalvcr" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository">
+            ${ICONS.github} <span class="nav-link-label">GitHub</span>
           </a>
           <button type="button" class="btn btn-icon" data-action="toggle-theme" title="Toggle dark/light theme" aria-label="Toggle theme">
             ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
@@ -1222,7 +1275,7 @@ export function mountPlayground(root: HTMLElement): void {
           <div class="scenario-pills">
             <span class="scenario-label">Samples</span>
             ${samplePills}
-            ${state.activeSampleId === "custom" ? `<span class="sample-pill active"><span class="dot dot-ok"></span><span>${escapeHtml(state.artifact.label)}</span><span class="scenario-tag">custom</span></span>` : ""}
+            ${state.activeSampleId === "custom" ? `<span class="sample-pill active"><span class="dot dot-ok" aria-hidden="true"></span><span>${escapeHtml(state.artifact.label)}</span><span class="scenario-tag">custom</span></span>` : ""}
           </div>
           <div class="scenario-meta">
             <span class="section-hint">Drop any <code>.evalvcr.json</code> file anywhere</span>
@@ -1235,26 +1288,56 @@ export function mountPlayground(root: HTMLElement): void {
 
         <main class="workbench">
           <div class="tabs-header">
-            <nav class="tabs-list" aria-label="Inspector Views">
-              <button type="button" class="tab-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">
+            <div class="tabs-list" role="tablist" aria-label="Inspector Views">
+              <button
+                type="button"
+                role="tab"
+                id="tab-timeline"
+                aria-selected="${state.activeTab === "timeline" ? "true" : "false"}"
+                class="tab-btn ${state.activeTab === "timeline" ? "active" : ""}"
+                data-tab="timeline"
+              >
                 ${ICONS.layers} Waterfall <span class="tab-count">${timelineCount}</span>
               </button>
-              <button type="button" class="tab-btn ${state.activeTab === "diff" ? "active" : ""}" data-tab="diff">
+              <button
+                type="button"
+                role="tab"
+                id="tab-diff"
+                aria-selected="${state.activeTab === "diff" ? "true" : "false"}"
+                class="tab-btn ${state.activeTab === "diff" ? "active" : ""}"
+                data-tab="diff"
+              >
                 ${ICONS.diff} Drift &amp; Diffs <span class="tab-count">${diffCount}</span>
               </button>
-              <button type="button" class="tab-btn ${state.activeTab === "findings" ? "active" : ""}" data-tab="findings">
+              <button
+                type="button"
+                role="tab"
+                id="tab-findings"
+                aria-selected="${state.activeTab === "findings" ? "true" : "false"}"
+                class="tab-btn ${state.activeTab === "findings" ? "active" : ""}"
+                data-tab="findings"
+              >
                 ${ICONS.shield} Security <span class="tab-count">${findingsCount}</span>
               </button>
-              <button type="button" class="tab-btn ${state.activeTab === "export" ? "active" : ""}" data-tab="export">
+              <button
+                type="button"
+                role="tab"
+                id="tab-export"
+                aria-selected="${state.activeTab === "export" ? "true" : "false"}"
+                class="tab-btn ${state.activeTab === "export" ? "active" : ""}"
+                data-tab="export"
+              >
                 ${ICONS.share} PR &amp; Badge
               </button>
-            </nav>
-            <div class="kbd-hint">
+            </div>
+            <div class="kbd-hint" aria-hidden="true">
               <span class="kbd">↑</span><span class="kbd">↓</span> spans · <span class="kbd">/</span> filter · <span class="kbd">1</span>–<span class="kbd">4</span> views
             </div>
           </div>
 
-          ${tabBody}
+          <div role="tabpanel" aria-labelledby="tab-${state.activeTab}">
+            ${tabBody}
+          </div>
         </main>
 
         <footer class="footer-bar">
@@ -1262,6 +1345,8 @@ export function mountPlayground(root: HTMLElement): void {
           <div class="footer-links">
             <a href="https://evalvcr.mintlify.site" target="_blank" rel="noopener noreferrer">Documentation</a>
             <a href="https://www.npmjs.com/package/evalvcr" target="_blank" rel="noopener noreferrer">npm</a>
+            <a href="https://pypi.org/project/evalvcr/" target="_blank" rel="noopener noreferrer">PyPI</a>
+            <a href="https://hub.docker.com/r/evalvcr/evalvcr" target="_blank" rel="noopener noreferrer">Docker</a>
             <a href="https://github.com/evalvcr/evalvcr" target="_blank" rel="noopener noreferrer">GitHub</a>
           </div>
         </footer>
@@ -1292,10 +1377,10 @@ export function mountPlayground(root: HTMLElement): void {
       mdOutput.value = generateMarkdownSummary(state.artifact);
     }
 
-    // Span search input (preserve caret when re-rendering)
+    // IME-safe span search input (preserves caret when re-rendering)
     const spanSearch = root.querySelector<HTMLInputElement>("#span-search-input");
     if (spanSearch) {
-      spanSearch.addEventListener("input", () => {
+      const commitSearch = () => {
         const pos = spanSearch.selectionStart ?? spanSearch.value.length;
         state.spanQuery = spanSearch.value;
         render();
@@ -1303,6 +1388,18 @@ export function mountPlayground(root: HTMLElement): void {
         if (nextInput) {
           nextInput.focus();
           nextInput.setSelectionRange(pos, pos);
+        }
+      };
+      spanSearch.addEventListener("compositionstart", () => {
+        isComposingSearch = true;
+      });
+      spanSearch.addEventListener("compositionend", () => {
+        isComposingSearch = false;
+        commitSearch();
+      });
+      spanSearch.addEventListener("input", () => {
+        if (!isComposingSearch) {
+          commitSearch();
         }
       });
     }
@@ -1339,12 +1436,13 @@ export function mountPlayground(root: HTMLElement): void {
         state.rawInput = loaded.rawInput;
         state.validationErrors = [];
         state.customActualCassette = null;
+        state.findingFilter = "all";
         state.spanFilter = "all";
         state.spanQuery = "";
         state.selectedEntryId = pickDefaultEntry(loaded.artifact);
         if (id === "drift-pair") {
           state.activeTab = "diff";
-        } else if (id === "cassette-mcp") {
+        } else {
           state.activeTab = "timeline";
         }
         render();
@@ -1407,6 +1505,9 @@ export function mountPlayground(root: HTMLElement): void {
       });
       dropzone.addEventListener("drop", (e) => {
         e.preventDefault();
+        e.stopPropagation();
+        dragDepth = 0;
+        toggleDragOverlay(false);
         dropzone.classList.remove("dragover");
         const file = e.dataTransfer?.files?.[0];
         if (file) {
@@ -1417,6 +1518,7 @@ export function mountPlayground(root: HTMLElement): void {
         const file = filePicker.files?.[0];
         if (file) {
           readFileAndLoad(file);
+          filePicker.value = "";
         }
       });
     }
@@ -1480,8 +1582,7 @@ export function mountPlayground(root: HTMLElement): void {
             state.spanFilter,
             state.spanQuery
           );
-          const sel =
-            visible.find((e) => e.id === state.selectedEntryId) ?? visible[0];
+          const sel = resolveSelectedEntry(visible, state.selectedEntryId);
           if (sel) {
             void copyText(formatJson(sel.detail), "Span JSON");
           }
@@ -1498,18 +1599,24 @@ export function mountPlayground(root: HTMLElement): void {
             state.spanFilter,
             state.spanQuery
           );
+          if (visible.length === 0) {
+            setToast("No spans to export");
+            return;
+          }
           const csv = serializeTimelineCsv(visible);
+          const filename = `evalvcr-${slugifyFilename(state.artifact.label)}-timeline.csv`;
           const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");
           link.href = url;
-          link.download = "evalvcr-timeline.csv";
+          link.download = filename;
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
-          URL.revokeObjectURL(url);
-          setToast(`Exported ${visible.length} spans to evalvcr-timeline.csv`);
-          render();
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          setToast(
+            `Exported ${visible.length} ${visible.length === 1 ? "span" : "spans"} to ${filename}`
+          );
         } else if (action === "download-svg") {
           const svg = generateSvgBadge(
             buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel)
@@ -1522,9 +1629,8 @@ export function mountPlayground(root: HTMLElement): void {
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
-          URL.revokeObjectURL(url);
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
           setToast("Downloaded evalvcr-badge.svg");
-          render();
         }
       });
     });

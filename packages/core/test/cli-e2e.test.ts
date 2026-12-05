@@ -1,13 +1,22 @@
 // packages/core/test/cli-e2e.test.ts
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { validateCassetteV1, validateReportV1 } from "../src/schemas.js";
+import { EVALVCR_VERSION } from "../src/version.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, "../../..");
 const cliPath = resolve(here, "../dist/cli.js");
 const coreDistUrl = new URL("../dist/index.js", import.meta.url).href;
 
@@ -219,5 +228,66 @@ defineEval("cli-fail", {
     expect(readFileSync(legacyFile, "utf8")).toContain(
       'from "evalvcr/evalite-compat"'
     );
+  });
+
+  it("prints aligned version directly and via symlinked bin entry", () => {
+    const direct = runCliProc(["--version"]);
+    expect(direct.status).toBe(0);
+    expect(direct.stdout.trim()).toBe(`evalvcr ${EVALVCR_VERSION}`);
+
+    const dir = makeTempDir();
+    const linkPath = join(dir, "evalvcr-link.js");
+    let symlinkCreated = false;
+    try {
+      symlinkSync(cliPath, linkPath);
+      symlinkCreated = true;
+    } catch (err) {
+      // Windows hosts without Developer Mode or SeCreateSymbolicLinkPrivilege return EPERM
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EPERM" && code !== "EACCES") {
+        throw err;
+      }
+    }
+    if (symlinkCreated) {
+      const viaLink = spawnSync(process.execPath, [linkPath, "--version"], {
+        encoding: "utf8",
+      });
+      expect(viaLink.status).toBe(0);
+      expect(viaLink.stdout.trim()).toBe(`evalvcr ${EVALVCR_VERSION}`);
+    }
+  });
+
+  it("keeps EVALVCR_VERSION synchronized across all workspace packages, Python, and Action", () => {
+    const jsonPaths = [
+      "package.json",
+      "packages/core/package.json",
+      "packages/scorers/package.json",
+      "packages/storage-neon/package.json",
+      "apps/playground/package.json",
+    ];
+    for (const rel of jsonPaths) {
+      const pkg = JSON.parse(readFileSync(join(repoRoot, rel), "utf8")) as {
+        version: string;
+      };
+      expect(pkg.version, rel).toBe(EVALVCR_VERSION);
+    }
+
+    const pyproject = readFileSync(
+      join(repoRoot, "python/evalvcr/pyproject.toml"),
+      "utf8"
+    );
+    expect(pyproject).toContain(`version = "${EVALVCR_VERSION}"`);
+
+    const pyVer = readFileSync(
+      join(repoRoot, "python/evalvcr/src/evalvcr/_version.py"),
+      "utf8"
+    );
+    expect(pyVer).toContain(`__version__ = "${EVALVCR_VERSION}"`);
+
+    const actionLib = readFileSync(join(repoRoot, "action/lib.mjs"), "utf8");
+    expect(actionLib).toContain(`ACTION_EVALVCR_VERSION = "${EVALVCR_VERSION}"`);
+
+    const actionYml = readFileSync(join(repoRoot, "action.yml"), "utf8");
+    expect(actionYml).toContain(`default: "${EVALVCR_VERSION}"`);
   });
 });

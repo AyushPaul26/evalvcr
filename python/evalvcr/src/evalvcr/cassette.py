@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import inspect
 import json
@@ -512,9 +513,16 @@ class CassetteVCR:
         request: dict[str, Any],
     ) -> tuple[Any, str]:
         if self.scrub_enabled:
-            scrubbed_req = scrub_value_detailed(request, "request")
+            scrubbed_req: Any = scrub_value_detailed(request, "request")
         else:
-            scrubbed_req = None
+            try:
+                snap = json.loads(json.dumps(request))
+            except Exception:
+                try:
+                    snap = copy.deepcopy(request)
+                except Exception:
+                    snap = request
+            scrubbed_req = snap
         fingerprint = compute_fingerprint(kind, provider, request)
         return scrubbed_req, fingerprint
 
@@ -528,10 +536,16 @@ class CassetteVCR:
         result: dict[str, Any],
         duration_ms: float,
     ) -> dict[str, Any]:
-        req_value = scrubbed_req.value if scrubbed_req is not None else request
-        req_count = scrubbed_req.redacted_count if scrubbed_req is not None else 0
-        req_rules = scrubbed_req.rules_applied if scrubbed_req is not None else []
-        req_fields = scrubbed_req.scrubbed_fields if scrubbed_req is not None else []
+        if self.scrub_enabled and hasattr(scrubbed_req, "value"):
+            req_value = scrubbed_req.value
+            req_count = scrubbed_req.redacted_count
+            req_rules = scrubbed_req.rules_applied
+            req_fields = scrubbed_req.scrubbed_fields
+        else:
+            req_value = scrubbed_req if scrubbed_req is not None else request
+            req_count = 0
+            req_rules = []
+            req_fields = []
 
         raw_response = result.get("response", {})
         if self.scrub_enabled:
@@ -650,11 +664,12 @@ class CassetteVCR:
                     break
 
         if matched_index == -1:
-            target = (
-                scrubbed_req.value["target"]
-                if scrubbed_req is not None
-                else request["target"]
-            )
+            if self.scrub_enabled and hasattr(scrubbed_req, "value"):
+                target = scrubbed_req.value["target"]
+            elif isinstance(scrubbed_req, dict) and "target" in scrubbed_req:
+                target = scrubbed_req["target"]
+            else:
+                target = request["target"]
             raise CassetteMissError(
                 cassette_name=self.name,
                 kind=kind,

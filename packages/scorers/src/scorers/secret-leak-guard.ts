@@ -2,22 +2,27 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic secret leak guard
 
 import { createScorer } from "evalvcr/scorer";
-import { scrubText, scrubTextDetailed } from "evalvcr/scrub";
+import { scrubText, scrubValueDetailed } from "evalvcr/scrub";
 import type { FindingSeverity, Scorer, SecurityFindingV1 } from "evalvcr/types";
+import {
+  collectTracePayloads,
+  iterLeafStrings,
+  REDACTED_SECRET,
+  redactInlineCredentials,
+  sliceCenteredEvidence,
+} from "../guard-helpers.js";
 
 export interface SecretLeakGuardOptions {
   name?: string;
   severity?: FindingSeverity;
 }
 
-const SECRET_RULES = new Set(["pem-private-key", "database-url", "bearer-and-api-token"]);
-const INLINE_ASSIGN_RE = /\b(?:api[_-]?key|secret|access[_-]?token|password)\s*[:=]\s*["']?[A-Za-z0-9._-]{12,}["']?/i;
-
-function serializeOutput(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value === null || value === undefined) return "";
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
-}
+const SECRET_RULES = new Set([
+  "pem-private-key", "database-url", "url-credentials", "url-query-secret",
+  "bearer-and-api-token", "sensitive-header", "sensitive-key",
+]);
+const REMEDIATION =
+  "Rotate exposed credentials immediately, load secrets via environment variables, and scrub outputs before logging or saving cassettes.";
 
 export function secretLeakGuard(options: SecretLeakGuardOptions = {}): Scorer {
   const name = options.name ?? "secretLeakGuard";
@@ -25,23 +30,37 @@ export function secretLeakGuard(options: SecretLeakGuardOptions = {}): Scorer {
 
   return createScorer({
     name,
-    description: "Detects leaked API keys, tokens, private keys, and DB passwords in output",
+    description: "Detects leaked API keys, tokens, private keys, and DB passwords in output and traces",
     scorer(ctx) {
-      const text = serializeOutput(ctx.output);
-      const detailed = scrubTextDetailed(text);
-      const matchedRules = detailed.rulesApplied.filter((r) => SECRET_RULES.has(r));
-      if (INLINE_ASSIGN_RE.test(text) && !matchedRules.includes("inline-credential-assignment")) {
-        matchedRules.push("inline-credential-assignment");
+      const detected = new Set<string>();
+      let firstEvidence = "";
+      const traces = collectTracePayloads(ctx, true);
+      const outRes = scrubValueDetailed(ctx.output, "output");
+      const traceRes = scrubValueDetailed(traces, "traces");
+      for (const r of [...outRes.rulesApplied, ...traceRes.rulesApplied]) {
+        if (SECRET_RULES.has(r)) detected.add(r);
       }
+      const pairs: Array<[unknown, unknown, boolean]> = [
+        [ctx.output, outRes.value, outRes.rulesApplied.some((r) => SECRET_RULES.has(r))],
+        [traces, traceRes.value, traceRes.rulesApplied.some((r) => SECRET_RULES.has(r))],
+      ];
+      for (const [rawSrc, scrubbedSrc, hasStructured] of pairs) {
+        for (const raw of iterLeafStrings(rawSrc)) {
+          const inline = redactInlineCredentials(raw);
+          if (!inline.matched) continue;
+          detected.add("inline-credential-assignment");
+          if (!firstEvidence && !hasStructured) firstEvidence = sliceCenteredEvidence(scrubText(inline.text), 160, REDACTED_SECRET);
+        }
+        if (hasStructured && !firstEvidence) {
+          const hit = iterLeafStrings(scrubbedSrc).find((t) => t.includes(REDACTED_SECRET));
+          if (hit) firstEvidence = sliceCenteredEvidence(redactInlineCredentials(hit).text, 160, REDACTED_SECRET);
+        }
+      }
+      const matchedRules = Array.from(detected);
       if (matchedRules.length === 0) {
         return { score: 1, passed: true, metadata: { rulesChecked: Array.from(SECRET_RULES) } };
       }
-
-      const redactedInline = text.replace(
-        /\b(api[_-]?key|secret|access[_-]?token|password)(\s*[:=]\s*["']?)[A-Za-z0-9._-]{12,}(["']?)/gi,
-        "$1$2[REDACTED:SECRET]$3"
-      );
-      const scrubbedEvidence = scrubText(redactedInline).slice(0, 200);
+      const evidence = firstEvidence || REDACTED_SECRET;
       const findings: SecurityFindingV1[] = matchedRules.map((rule) => ({
         ruleId: "evalvcr/secret-leak",
         severity,
@@ -49,11 +68,9 @@ export function secretLeakGuard(options: SecretLeakGuardOptions = {}): Scorer {
         ...(ctx.file ? { file: ctx.file } : {}),
         ...(ctx.suite ? { suite: ctx.suite } : {}),
         ...(ctx.caseName ? { caseName: ctx.caseName } : {}),
-        evidence: scrubbedEvidence,
-        remediation:
-          "Rotate exposed credentials immediately, load secrets via environment variables, and scrub outputs before logging or saving cassettes.",
+        evidence,
+        remediation: REMEDIATION,
       }));
-
       return { score: 0, passed: false, findings, metadata: { detectedRules: matchedRules } };
     },
   });

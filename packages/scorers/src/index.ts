@@ -42,6 +42,10 @@ export {
   type SqlDestructiveGuardOptions,
 } from "./scorers/sql-destructive-guard.js";
 export {
+  shellInjectionGuard,
+  type ShellInjectionGuardOptions,
+} from "./scorers/shell-injection-guard.js";
+export {
   secretLeakGuard,
   type SecretLeakGuardOptions,
 } from "./scorers/secret-leak-guard.js";

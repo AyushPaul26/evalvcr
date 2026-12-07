@@ -15,6 +15,7 @@ import {
   escapeHtml,
   highlightJson,
   highlightRedactedText,
+  HIGHLIGHT_PREVIEW_LIMIT,
 } from "../src/highlight";
 import { generateMarkdownSummary } from "../src/markdown";
 import {
@@ -43,6 +44,8 @@ import {
   TIMELINE_CSV_COLUMNS,
   escapeCsvField,
   filterEntries,
+  fingerprintEnvelope,
+  reportToSarif,
   serializeTimelineCsv,
   resolveInitialTab,
 } from "../src/viewer";
@@ -612,5 +615,64 @@ describe("Markdown PR summary & SVG badge generation", () => {
     expect(resolveInitialTab("drift-pair", null)).toBe("diff");
     expect(resolveInitialTab("drift-pair", "timeline")).toBe("timeline");
     expect(resolveInitialTab("report-passing", null)).toBe("timeline");
+  });
+
+  it("exports SARIF 2.1.0, drift badge specs, truncated highlights, and JCS envelopes", () => {
+    const sarif = reportToSarif(SAMPLE_REPORT_WITH_FINDINGS);
+    expect(sarif.version).toBe("2.1.0");
+    expect(sarif.$schema).toContain("sarif-schema-2.1.0.json");
+    expect(sarif.runs[0]?.tool.driver.name).toBe("evalvcr");
+    expect(sarif.runs[0]?.tool.driver.rules.length).toBeGreaterThan(0);
+    expect(sarif.runs[0]?.results[0]?.locations[0]?.physicalLocation.region.startLine).toBe(1);
+    expect(sarif.runs[0]?.results[0]?.partialFingerprints.primaryLocationLineHash).toMatch(/^[0-9a-f]{32}$/);
+
+    const drifted = structuredClone(SAMPLE_CASSETTE_MCP_LLM);
+    drifted.name = "actual-copy";
+    drifted.interactions[0]!.fingerprint = "0".repeat(64);
+    const spec = buildBadgeSpecFromArtifact(
+      { kind: "cassette", cassette: SAMPLE_CASSETTE_MCP_LLM, label: "base" },
+      "evalvcr",
+      { customActualCassette: drifted }
+    );
+    expect(spec.message).toMatch(/drift \(\d+ diffs\)|strict match/);
+
+    const huge = { blob: "x".repeat(HIGHLIGHT_PREVIEW_LIMIT + 32) };
+    const preview = highlightJson(huge);
+    expect(preview).toContain("Show full JSON");
+    expect(preview).toContain("more characters");
+    expect(preview).not.toContain("x".repeat(HIGHLIGHT_PREVIEW_LIMIT));
+    const full = highlightJson(huge, { full: true });
+    expect(full).not.toContain("Show full JSON");
+
+    const interaction = SAMPLE_CASSETTE_MCP_LLM.interactions[0]!;
+    const envelope = fingerprintEnvelope(interaction);
+    expect(envelope.startsWith("{\"body\":")).toBe(true);
+    expect(envelope).not.toContain("\n");
+    expect(createHash("sha256").update(envelope).digest("hex")).toBe(interaction.fingerprint);
+  });
+
+  it("includes trial findings in SARIF when top-level findings are empty", () => {
+    const report = structuredClone(SAMPLE_REPORT_WITH_FINDINGS);
+    report.findings = [];
+    const trial = report.suites[0]?.cases[0]?.trials[0];
+    if (!trial) throw new Error("sample trial missing");
+    trial.scores = [
+      {
+        name: "secretLeakGuard",
+        score: 0,
+        passed: false,
+        findings: [
+          {
+            ruleId: "evalvcr/secret-leak",
+            severity: "error",
+            message: "Secret leaked in trial output.",
+            remediation: "Scrub the secret before recording.",
+            evidence: "[REDACTED:SECRET]",
+          },
+        ],
+      },
+    ];
+    const sarif = reportToSarif(report);
+    expect(sarif.runs[0]?.results.some((result) => result.ruleId === "evalvcr/secret-leak")).toBe(true);
   });
 });

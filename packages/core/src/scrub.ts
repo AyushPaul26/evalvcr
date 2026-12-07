@@ -1,7 +1,7 @@
 // packages/core/src/scrub.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic 7-step ASCII scrubber
 
-import { canonicalJson, computeFingerprintFromScrubbed } from "./schemas.js";
+import { computeFingerprintFromScrubbed } from "./schemas.js";
 import type { CassetteV1 } from "./types.js";
 
 export const REDACTED_SECRET = "[REDACTED:SECRET]";
@@ -57,6 +57,7 @@ const SENSITIVE_KEY_NAMES: ReadonlySet<string> = new Set([
   "idtoken",
   "authtoken",
   "sessiontoken",
+  "awssessiontoken",
   "bearertoken",
   "apitoken",
   "csrftoken",
@@ -150,6 +151,7 @@ type SensitiveNormalizedKey =
   | "idtoken"
   | "authtoken"
   | "sessiontoken"
+  | "awssessiontoken"
   | "bearertoken"
   | "apitoken"
   | "csrftoken"
@@ -403,10 +405,29 @@ function redactUrlCredentials(
 }
 
 const URL_QUERY_SECRET_RE =
-  /((?:^|[?&#])(?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n"'<>]+)/gi;
+  /((?:^|[?&#\n])(?:(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n"'<>]+)/gi;
+
+function trimQuerySecretValue(value: string, followedByQuote: boolean): string {
+  let end = value.length;
+  if (end > 0 && followedByQuote && value.charCodeAt(end - 1) === 92) {
+    end -= 1;
+  }
+  let open = 0;
+  let close = 0;
+  for (let i = 0; i < end; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 40) open += 1;
+    else if (code === 41) close += 1;
+  }
+  while (end > 0 && value.charCodeAt(end - 1) === 41 && open < close) {
+    end -= 1;
+    close -= 1;
+  }
+  return value.slice(0, end);
+}
 
 const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
-  /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{16,}/gi,
+  /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=:-]{16,}/gi,
   /\bBasic[ \t]{1,8}[A-Za-z0-9+/]{12,}={0,2}/gi,
   /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{16,}/g,
   /(?<![A-Za-z0-9])sk-(?:proj-|svcacct-|admin-|live_|test_)?[A-Za-z0-9_-]{16,}/g,
@@ -420,10 +441,11 @@ const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
   /(?<![A-Za-z0-9_])npg_[A-Za-z0-9]{16,}/g,
   /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{22,}\.[A-Za-z0-9_-]{22,}/g,
   /(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9_])(?:FwoGZXIvYXdz|IQoJb3JpZ2luX2Vj)[A-Za-z0-9+/=]{40,}/g,
   /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}/g,
   /(?<![A-Za-z0-9_])ya29\.[0-9A-Za-z._-]{16,}/g,
   /(?<![A-Za-z0-9_])xox[baprs]-[0-9A-Za-z-]{10,}/g,
-  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}={0,2}(?![A-Za-z0-9_-])/g,
   /(?<![A-Za-z0-9_])(?:hf|gsk|npm)_[A-Za-z0-9]{20,}/g,
   /(?<![A-Za-z0-9_])(?:pplx|xai|pypi)-[A-Za-z0-9_-]{20,}/g,
 ];
@@ -531,6 +553,14 @@ function redactEmails(input: string): { text: string; count: number } {
     if (domEnd < input.length && isAsciiAlphaNum(input.charCodeAt(domEnd))) continue;
     const domain = input.slice(at + 1, domEnd);
     if (!isValidEmailDomain(domain)) continue;
+    if (local === "git" && input.charCodeAt(domEnd) === 58) continue;
+    const tld = domain.slice(domain.lastIndexOf(".") + 1).toLowerCase();
+    if (
+      (tld === "png" || tld === "jpg" || tld === "jpeg" || tld === "webp" || tld === "svg" || tld === "gif" || tld === "avif" || tld === "ico" || tld === "mp4" || tld === "pdf" || tld === "css" || tld === "js" || tld === "ts" || tld === "json") &&
+      (local === "2x" || local === "3x" || domain.startsWith("2x.") || domain.startsWith("3x."))
+    ) {
+      continue;
+    }
 
     out += input.slice(cursor, localStart) + REDACTED_PII;
     cursor = domEnd;
@@ -587,12 +617,16 @@ export function scrubTextDetailed(input: string): ScrubTextDetailedResult {
   }
 
   // Step 3b: URL query / fragment secret parameters
-  if (current.includes("=")) {
-    current = current.replace(URL_QUERY_SECRET_RE, (full, prefix: string, val: string) => {
-      if (val === REDACTED_SECRET || val === REDACTED_PII) return full;
+  if (current.includes("=") || current.toLowerCase().includes("%3d")) {
+    current = current.replace(URL_QUERY_SECRET_RE, (full, prefix: string, val: string, offset: number, source: string) => {
+      const trimmed = trimQuerySecretValue(val, source.charCodeAt(offset + full.length) === 34);
+      const secret = trimmed || (val && val !== REDACTED_SECRET && val !== REDACTED_PII ? val : "");
+      if (!secret || secret === REDACTED_SECRET || secret === REDACTED_PII) {
+        return full;
+      }
       redactedCount += 1;
       recordRule(rulesApplied, "url-query-secret");
-      return `${prefix}${REDACTED_SECRET}`;
+      return `${prefix}${REDACTED_SECRET}${val.slice(secret.length)}`;
     });
   }
 
@@ -606,7 +640,18 @@ export function scrubTextDetailed(input: string): ScrubTextDetailedResult {
   }
 
   // Step 5: US SSN
-  current = current.replace(US_SSN_RE, () => {
+  current = current.replace(US_SSN_RE, (match) => {
+    const [area, group, serial] = match.split("-");
+    const areaNum = Number.parseInt(area ?? "", 10);
+    if (
+      area === "000" ||
+      area === "666" ||
+      areaNum >= 900 ||
+      group === "00" ||
+      serial === "0000"
+    ) {
+      return match;
+    }
     redactedCount += 1;
     recordRule(rulesApplied, "us-ssn");
     return REDACTED_PII;
@@ -750,7 +795,7 @@ export function scrubHeadersDetailed(
         }
         setOwnProp(out, key, val.map(() => REDACTED_SECRET));
       } else {
-        if (val !== REDACTED_SECRET) {
+        if (val !== "" && val !== REDACTED_SECRET) {
           redactedCount += 1;
           recordRule(rulesApplied, "sensitive-header");
           scrubbedFields.push(fieldPath);
@@ -988,10 +1033,11 @@ export function scrubCassette(cassette: CassetteV1): CassetteV1 {
     const mergedFields = Array.from(
       new Set([...existingFields, ...reqRes.scrubbedFields, ...respRes.scrubbedFields])
     );
-    const requestChanged = canonicalJson(interaction.request) !== canonicalJson(reqRes.value);
-    const fingerprint = requestChanged
-      ? computeFingerprintFromScrubbed(interaction.kind, interaction.provider, reqRes.value)
-      : interaction.fingerprint;
+    const fingerprint = computeFingerprintFromScrubbed(
+      interaction.kind,
+      interaction.provider,
+      reqRes.value
+    );
 
     return {
       ...interaction,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -68,6 +69,7 @@ _SENSITIVE_KEY_NAMES: frozenset[str] = frozenset(
         "idtoken",
         "authtoken",
         "sessiontoken",
+        "awssessiontoken",
         "bearertoken",
         "apitoken",
         "csrftoken",
@@ -273,12 +275,25 @@ def _redact_url_credentials(text: str) -> tuple[str, int, int]:
 
 
 _URL_QUERY_SECRET_RE = re.compile(
-    r"((?:^|[?&#])(?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n\"'<>]+)",
-    re.I | re.ASCII,
+    r"((?:^|[?&#\n])(?:(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n\"'<>]+)",
+    re.I | re.ASCII | re.M,
 )
 
+
+def _trim_query_secret_value(value: str, followed_by_quote: bool) -> str:
+    end = len(value)
+    if end > 0 and followed_by_quote and value[end - 1] == "\\":
+        end -= 1
+    opens = value[:end].count("(")
+    closes = value[:end].count(")")
+    while end > 0 and value[end - 1] == ")" and opens < closes:
+        end -= 1
+        closes -= 1
+    return value[:end]
+
+
 _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{16,}", re.I | re.ASCII),
+    re.compile(r"\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=:-]{16,}", re.I | re.ASCII),
     re.compile(r"\bBasic[ \t]{1,8}[A-Za-z0-9+/]{12,}={0,2}", re.I | re.ASCII),
     re.compile(r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{16,}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9])sk-(?:proj-|svcacct-|admin-|live_|test_)?[A-Za-z0-9_-]{16,}", re.ASCII),
@@ -292,11 +307,12 @@ _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<![A-Za-z0-9_])npg_[A-Za-z0-9]{16,}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{22,}\.[A-Za-z0-9_-]{22,}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])", re.ASCII),
+    re.compile(r"(?<![A-Za-z0-9_])(?:FwoGZXIvYXdz|IQoJb3JpZ2luX2Vj)[A-Za-z0-9+/=]{40,}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9_])ya29\.[0-9A-Za-z._-]{16,}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9_])xox[baprs]-[0-9A-Za-z-]{10,}", re.ASCII),
     re.compile(
-        r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
+        r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}={0,2}(?![A-Za-z0-9_-])",
         re.ASCII,
     ),
     re.compile(r"(?<![A-Za-z0-9_])(?:hf|gsk|npm)_[A-Za-z0-9]{20,}", re.ASCII),
@@ -426,6 +442,13 @@ def _redact_emails(text: str) -> tuple[str, int]:
         domain = text[at + 1 : dom_end]
         if not _is_valid_email_domain(domain):
             continue
+        if local == "git" and dom_end < length and text[dom_end] == ":":
+            continue
+        tld = domain.rsplit(".", 1)[-1].lower()
+        if tld in {"png", "jpg", "jpeg", "webp", "svg", "gif", "avif", "ico", "mp4", "pdf", "css", "js", "ts", "json"} and (
+            local in {"2x", "3x"} or domain.startswith(("2x.", "3x."))
+        ):
+            continue
 
         parts.append(text[cursor:local_start])
         parts.append(REDACTED_PII)
@@ -480,14 +503,18 @@ def scrub_text_detailed(text: str) -> ScrubTextDetailedResult:
             _record_rule(rules_applied, "url-credentials")
 
     # Step 3b: URL query / fragment secret parameters
-    if "=" in current:
+    if "=" in current or "%3d" in current.lower():
         def _replace_query(match: re.Match[str]) -> str:
             nonlocal redacted_count
-            if match.group(2) in (REDACTED_SECRET, REDACTED_PII):
+            followed = match.end() < len(current) and current[match.end()] == '"'
+            raw_val = match.group(2)
+            trimmed = _trim_query_secret_value(raw_val, followed)
+            secret = trimmed or (raw_val if raw_val and raw_val not in (REDACTED_SECRET, REDACTED_PII) else "")
+            if not secret or secret in (REDACTED_SECRET, REDACTED_PII):
                 return match.group(0)
             redacted_count += 1
             _record_rule(rules_applied, "url-query-secret")
-            return f"{match.group(1)}{REDACTED_SECRET}"
+            return f"{match.group(1)}{REDACTED_SECRET}{match.group(2)[len(secret):]}"
 
         current = _URL_QUERY_SECRET_RE.sub(_replace_query, current)
 
@@ -502,8 +529,12 @@ def scrub_text_detailed(text: str) -> ScrubTextDetailedResult:
         current = pattern.sub(_replace_token, current)
 
     # Step 5: US SSN
-    def _replace_ssn(_match: re.Match[str]) -> str:
+    def _replace_ssn(match: re.Match[str]) -> str:
         nonlocal redacted_count
+        raw = match.group(0)
+        area, group, serial = raw.split("-")
+        if area in {"000", "666"} or int(area) >= 900 or group == "00" or serial == "0000":
+            return raw
         redacted_count += 1
         _record_rule(rules_applied, "us-ssn")
         return REDACTED_PII
@@ -561,6 +592,9 @@ def _redact_sensitive_value(
         return REDACTED_SECRET, True
     if isinstance(val, (int, float)) and not isinstance(val, bool):
         return REDACTED_SECRET, True
+    if isinstance(val, (set, frozenset)):
+        changed = any(item != REDACTED_SECRET for item in val)
+        return [REDACTED_SECRET for _ in val], changed
     if isinstance(val, (list, tuple)):
         changed = any(item != REDACTED_SECRET for item in val)
         return [REDACTED_SECRET for _ in val], changed
@@ -606,7 +640,7 @@ def scrub_headers_detailed(
     for key, val in headers.items():
         field_path = f"{field_prefix}.{key}"
         if str(key).lower() in SENSITIVE_HEADER_NAMES:
-            if isinstance(val, (list, tuple)):
+            if isinstance(val, (list, tuple, set, frozenset)):
                 changed = any(item != REDACTED_SECRET for item in val)
                 if changed:
                     redacted_count += 1
@@ -614,13 +648,13 @@ def scrub_headers_detailed(
                     scrubbed_fields.append(field_path)
                 out[key] = [REDACTED_SECRET for _ in val]
             else:
-                if val not in ("", REDACTED_SECRET):
+                if val != REDACTED_SECRET:
                     redacted_count += 1
                     _record_rule(rules_applied, "sensitive-header")
                     scrubbed_fields.append(field_path)
                 out[key] = REDACTED_SECRET
             continue
-        if isinstance(val, (list, tuple)):
+        if isinstance(val, (list, tuple, set, frozenset)):
             scrubbed_items: list[Any] = []
             for item in val:
                 if isinstance(item, str):
@@ -831,6 +865,14 @@ def scrub_cassette(cassette: dict[str, Any]) -> dict[str, Any]:
         updated = copy.deepcopy(interaction)
         updated["request"] = req_res.value
         updated["response"] = resp_res.value
+        from evalvcr.cassette import compute_fingerprint
+
+        fingerprint = compute_fingerprint(
+            str(interaction.get("kind") or ""),
+            str(interaction.get("provider") or ""),
+            req_res.value if isinstance(req_res.value, dict) else {},
+        )
+        updated["fingerprint"] = fingerprint
         if merged_fields:
             updated["scrubbedFields"] = merged_fields
         new_interactions.append(updated)

@@ -133,8 +133,9 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
     "port",
     "dir",
     "cassette-dir",
+    "storage-dir",
   ]),
-  inspect: new Set(["help", "version", "format"]),
+  inspect: new Set(["help", "version", "format", "output"]),
   diff: new Set(["help", "version", "format", "ignore-response", "output"]),
   scrub: new Set(["help", "version", "write", "format", "check"]),
   export: new Set(["help", "version", "format", "output"]),
@@ -594,25 +595,41 @@ function handleScrub(
 
   if (!check && positionals.length === 1) {
     const target = positionals[0];
-    const parsed = readJsonFileStrict(target);
-    const validated = validateCassetteV1(parsed);
-    if (!validated.valid) {
+    const absTarget = resolve(target);
+    let targetIsFile = false;
+    try {
+      targetIsFile = statSync(absTarget).isFile();
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        throw new EvalVCRInputError(`Path not found: ${target}`);
+      }
       throw new EvalVCRInputError(
-        `Invalid Cassette v1 file "${target}": ${validated.errors.join("; ")}`
+        `Cannot read path "${target}": ${err instanceof Error ? err.message : String(err)}`
       );
     }
-    const scrubbed = scrubCassette(validated.data);
-    const serialized = `${JSON.stringify(scrubbed, null, 2)}\n`;
-    if (write) {
-      writeFileSync(resolve(target), serialized, "utf8");
+    if (targetIsFile) {
+      const parsed = readJsonFileStrict(target);
+      const validated = validateCassetteV1(parsed);
+      if (!validated.valid) {
+        throw new EvalVCRInputError(
+          `Invalid Cassette v1 file "${target}": ${validated.errors.join("; ")}`
+        );
+      }
+      const scrubbed = scrubCassette(validated.data);
+      const serialized = `${JSON.stringify(scrubbed, null, 2)}\n`;
+      if (write) {
+        writeFileSync(resolve(target), serialized, "utf8");
+      }
+      writeOutput(serialized);
+      return 0;
     }
-    writeOutput(serialized);
-    return 0;
   }
 
   const files = positionals.flatMap((p) => collectCassetteFiles(p));
   const dirty: string[] = [];
   const results: Array<{ file: string; changed: boolean; redactedCount: number }> = [];
+  const pendingWrites: Array<{ file: string; serialized: string }> = [];
   for (const file of files) {
     let parsed: unknown;
     try {
@@ -641,8 +658,11 @@ function handleScrub(
       redactedCount: scrubbed.scrubbing.redactedCount,
     });
     if (!check && write && changed) {
-      writeFileSync(file, serialized, "utf8");
+      pendingWrites.push({ file, serialized });
     }
+  }
+  for (const item of pendingWrites) {
+    writeFileSync(item.file, item.serialized, "utf8");
   }
 
   if (check) {

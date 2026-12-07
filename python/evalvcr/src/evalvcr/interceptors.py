@@ -404,15 +404,61 @@ def _merge_openai_delta_tools(delta: Any, acc: dict[int, dict[str, Any]]) -> Non
         if not isinstance(tc, dict):
             continue
         idx = tc["index"] if _is_int(tc.get("index")) else i
-        entry = acc.setdefault(idx, {"id": None, "name": "", "args": []})
+        entry = acc.setdefault(idx, {"id": None, "ids": set(), "name": "", "args": []})
         if isinstance(tc.get("id"), str) and tc["id"]:
             entry["id"] = tc["id"]
+            entry["ids"].add(tc["id"])
         fn = tc.get("function")
         if isinstance(fn, dict):
             if isinstance(fn.get("name"), str) and fn["name"]:
                 entry["name"] = fn["name"]
             if isinstance(fn.get("arguments"), str):
                 entry["args"].append(fn["arguments"])
+
+
+def _merge_responses_stream_tool_call(item: dict[str, Any], tool_acc: dict[int, dict[str, Any]]) -> None:
+    raw_item = item.get("item", item)
+    call_item = raw_item if isinstance(raw_item, dict) else item
+    if call_item.get("type") != "function_call" and not isinstance(call_item.get("arguments"), str):
+        return
+    aliases = [
+        value
+        for value in (
+            call_item.get("call_id"),
+            call_item.get("item_id"),
+            call_item.get("id"),
+            item.get("call_id"),
+            item.get("item_id"),
+            item.get("id"),
+        )
+        if isinstance(value, str) and value
+    ]
+    call_key = next(
+        (value for value in (call_item.get("call_id"), item.get("call_id"), *aliases) if isinstance(value, str) and value),
+        None,
+    )
+    idx = next(
+        (
+            k
+            for k, existing in tool_acc.items()
+            if any(alias == existing.get("id") or alias in existing.get("ids", ()) for alias in aliases)
+        ),
+        None,
+    ) if aliases else None
+    if idx is None:
+        idx = len(tool_acc)
+    entry = tool_acc.setdefault(idx, {"id": call_key, "ids": set(), "name": "", "args": []})
+    entry.setdefault("ids", set()).update(aliases)
+    if isinstance(call_item.get("call_id"), str) and call_item["call_id"]:
+        entry["id"] = call_item["call_id"]
+    elif isinstance(item.get("call_id"), str) and item["call_id"]:
+        entry["id"] = item["call_id"]
+    elif not entry.get("id") and call_key:
+        entry["id"] = call_key
+    if isinstance(call_item.get("name"), str):
+        entry["name"] = call_item["name"]
+    if isinstance(call_item.get("arguments"), str):
+        entry["args"] = [call_item["arguments"]]
 
 
 def _extract_openai_chunk(
@@ -440,6 +486,9 @@ def _extract_openai_chunk(
             text = item["delta"]
         elif isinstance(item.get("output_text"), str):
             fallback_text = item["output_text"]
+    if ev_type in {"response.output_item.done", "response.function_call_arguments.done"}:
+        _merge_responses_stream_tool_call(item, tool_acc)
+
     if isinstance(item.get("status"), str):
         finish_reason = item["status"]
 
@@ -527,8 +576,9 @@ def _finalize_stream_tools(acc: dict[int, dict[str, Any]]) -> list[dict[str, Any
             "name": entry["name"] or "unknown",
             "args": parsed_args,
         }
-        if isinstance(entry.get("id"), str) and entry["id"]:
-            call["id"] = entry["id"]
+        emitted = entry.get("id") if isinstance(entry.get("id"), str) and entry.get("id") else None
+        if emitted:
+            call["id"] = emitted
         calls.append(call)
     return calls
 
@@ -581,16 +631,43 @@ def _extract_non_stream_sdk(raw: Any) -> dict[str, Any]:
     sdk_resp: dict[str, Any] = {}
     if isinstance(raw.get("text"), str):
         sdk_resp["text"] = raw["text"]
-    elif isinstance(raw.get("output_text"), str):
-        sdk_resp["text"] = raw["output_text"]
     if isinstance(raw.get("toolCalls"), list):
         sdk_resp["toolCalls"] = raw["toolCalls"]
     if isinstance(raw.get("finishReason"), str):
         sdk_resp["finishReason"] = raw["finishReason"]
-    elif isinstance(raw.get("stop_reason"), str):
+    if isinstance(raw.get("stop_reason"), str) and "finishReason" not in sdk_resp:
         sdk_resp["finishReason"] = raw["stop_reason"]
-    elif isinstance(raw.get("status"), str):
+    if isinstance(raw.get("status"), str) and "finishReason" not in sdk_resp:
         sdk_resp["finishReason"] = raw["status"]
+    if isinstance(raw.get("output"), list):
+        texts: list[str] = []
+        calls: list[dict[str, Any]] = []
+        for item in raw["output"]:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") in {"function_call", "tool_call"}:
+                calls.append({
+                    **({"id": item["call_id"]} if isinstance(item.get("call_id"), str) else {"id": item["id"]} if isinstance(item.get("id"), str) else {}),
+                    "name": str(item.get("name") or item.get("tool_name") or "unknown"),
+                    "args": _parse_tool_args_json(item.get("arguments", item.get("input"))),
+                })
+            if isinstance(item.get("text"), str):
+                texts.append(item["text"])
+            content = item.get("content")
+            if isinstance(content, list):
+                texts.extend(
+                    part["text"]
+                    for part in content
+                    if isinstance(part, dict) and isinstance(part.get("text"), str)
+                )
+        if texts:
+            sdk_resp["text"] = "".join(texts)
+        elif isinstance(raw.get("output_text"), str) and "text" not in sdk_resp:
+            sdk_resp["text"] = raw["output_text"]
+        if calls and "toolCalls" not in sdk_resp:
+            sdk_resp["toolCalls"] = calls
+    elif isinstance(raw.get("output_text"), str) and "text" not in sdk_resp:
+        sdk_resp["text"] = raw["output_text"]
 
     choices = raw.get("choices")
     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
@@ -716,7 +793,26 @@ def wrap_client(
             return _ReplayStream(recorded, final_text=final_text if isinstance(final_text, str) else "")
         body = interaction["response"].get("body")
         copied = _safe_deepcopy(body)
-        return _as_replay_object(copied) if isinstance(copied, dict) else copied
+        if isinstance(copied, dict):
+            replay = _as_replay_object(copied)
+            if "output_text" not in replay and isinstance(replay.get("output"), list):
+                texts = []
+                for item in replay["output"]:
+                    if not isinstance(item, dict):
+                        continue
+                    if isinstance(item.get("text"), str):
+                        texts.append(item["text"])
+                    content = item.get("content")
+                    if isinstance(content, list):
+                        texts.extend(
+                            part["text"]
+                            for part in content
+                            if isinstance(part, dict) and isinstance(part.get("text"), str)
+                        )
+                if texts:
+                    replay["output_text"] = "".join(texts)
+            return replay
+        return copied
 
     models_ns = getattr(client, "models", None)
     has_gemini_models = models_ns is not None and (
@@ -825,6 +921,24 @@ def wrap_client(
 
 class GeminiReplayResponse(dict[str, Any]):
     """JSON-serializable dict supporting attribute access matching `google-genai` responses."""
+
+    def __getattr__(self, name: str) -> Any:
+        aliases = {
+            "function_calls": ("functionCalls", "function_calls"),
+            "usage_metadata": ("usageMetadata", "usage_metadata"),
+            "candidates": ("candidates",),
+        }
+        if name in aliases:
+            for key in aliases[name]:
+                if key in self:
+                    return _as_replay_object(self[key])
+            return [] if name != "usage_metadata" else None
+        snake = "".join("_" + ch.lower() if ch.isupper() else ch for ch in name).lstrip("_")
+        camel = "".join(part.capitalize() if idx else part for idx, part in enumerate(name.split("_")))
+        for key in (name, snake, camel):
+            if key in self:
+                return _as_replay_object(self[key])
+        raise AttributeError(name)
 
     @property
     def text(self) -> str | None:

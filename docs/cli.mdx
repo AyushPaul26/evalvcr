@@ -70,8 +70,10 @@ Exposes `GET /`, `GET /api/health`, `GET /api/runs`, `GET /api/runs/:id`, `GET /
 Inspect an `evalvcr.cassette.v1` or `evalvcr.report.v1` JSON file.
 
 ```bash
-evalvcr inspect <file.json> [--format pretty|json] [--json]
+evalvcr inspect <file.json> [--format pretty|json] [--json] [--output <file>]
 ```
+
+Pass `--output` to save either format to a file. The TypeScript CLI still prints to stdout; the Python CLI writes to the file instead.
 
 ## `evalvcr scrub`
 

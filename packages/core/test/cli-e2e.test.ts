@@ -217,6 +217,33 @@ defineEval("cli-fail", {
     expect(inspectCas.status).toBe(0);
     expect(inspectCas.stdout).toContain("Cassette: raw-test");
 
+    for (const [input, schema] of [
+      [cassetteFile, "evalvcr.cassette.v1"],
+      [reportPath, "evalvcr.report.v1"],
+    ] as const) {
+      for (const format of ["pretty", "json"]) {
+        const output = join(dir, "inspect", format + ".out");
+        const proc = runCliProc(["inspect", input, "--format", format, "--output", output]);
+        expect(proc.status, proc.stderr).toBe(0);
+        expect(existsSync(output)).toBe(true);
+        const saved = readFileSync(output, "utf8");
+        expect(saved.trimEnd()).toBe(proc.stdout.trimEnd());
+        if (format === "json") {
+          expect(JSON.parse(saved).schemaVersion).toBe(schema);
+        } else if (input === cassetteFile) {
+          expect(saved).toContain("Cassette: raw-test");
+        } else {
+          expect(saved).toContain("evalvcr");
+        }
+        rmSync(output);
+      }
+    }
+
+    const invalidInspectOutput = runCliProc(["inspect", cassetteFile, "--output", dir]);
+    expect(invalidInspectOutput.status).toBe(2);
+    expect(invalidInspectOutput.stderr).toContain("evalvcr:");
+    expect(invalidInspectOutput.stderr).not.toMatch(/\n\s+at /);
+
     // migrate-evalite
     const legacyFile = join(dir, "legacy.eval.ts");
     writeFileSync(

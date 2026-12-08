@@ -120,6 +120,29 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(insp.returncode, 0, msg=insp.stderr)
             self.assertEqual(json.loads(insp.stdout)["schemaVersion"], "evalvcr.cassette.v1")
 
+            for source, schema, pretty_prefix in (
+                (cassette_file, "evalvcr.cassette.v1", "Cassette:"),
+                (report_path, "evalvcr.report.v1", "evalvcr Report"),
+            ):
+                for fmt in ("pretty", "json"):
+                    with self.subTest(schema=schema, format=fmt):
+                        target = tmp_path / "inspect" / f"{schema}.{fmt}"
+                        proc = _run_cli(
+                            "inspect", str(source), "--format", fmt, "--output", str(target)
+                        )
+                        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                        self.assertEqual(proc.stdout, "")
+                        saved = target.read_text(encoding="utf-8")
+                        if fmt == "json":
+                            self.assertEqual(json.loads(saved)["schemaVersion"], schema)
+                        else:
+                            self.assertIn(pretty_prefix, saved)
+
+            bad_output = _run_cli("inspect", str(report_path), "--output", str(tmp_path))
+            self.assertEqual(bad_output.returncode, 2)
+            self.assertIn("Unable to write output file", bad_output.stderr)
+            self.assertNotIn("Traceback", bad_output.stderr)
+
             # Export SARIF & Markdown
             sarif_out = tmp_path / "out.sarif"
             exp = _run_cli("export", str(report_path), "--format", "sarif", "--output", str(sarif_out))

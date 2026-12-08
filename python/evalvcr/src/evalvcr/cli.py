@@ -175,7 +175,7 @@ def _handle_inspect(args: argparse.Namespace) -> int:
         )
 
     rendered = to_json_pretty(data) if fmt == "json" else format_pretty(data)
-    sys.stdout.write(rendered)
+    _write_or_print(rendered, args.output)
     return 0
 
 
@@ -376,6 +376,7 @@ def build_parser() -> _StrictArgumentParser:
     inspect_p.add_argument("file", help="Path to cassette or report JSON file")
     inspect_p.add_argument("--format", choices=("pretty", "json"), default="pretty")
     inspect_p.add_argument("--json", action="store_true", help="Alias for --format json")
+    inspect_p.add_argument("--output", default=None, help="Write formatted inspection to file")
 
     diff_p = sub.add_parser("diff", help="Diff two Cassette v1 JSON files and report field-level drift")
     diff_p.add_argument("baseline", help="Path to baseline Cassette v1 JSON file")

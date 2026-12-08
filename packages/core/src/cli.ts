@@ -36,7 +36,7 @@ Usage:
   evalvcr run [paths...] [options]
   evalvcr migrate-evalite [dir] [--dry-run | --write] [--native]
   evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr]
-  evalvcr inspect <file.json> [--format pretty|json] [--json]
+  evalvcr inspect <file.json> [--format pretty|json] [--json] [--output <file>]
   evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
   evalvcr scrub <cassette.json> [--write]
   evalvcr scrub <path...> [--check] [--format pretty|json]
@@ -478,6 +478,7 @@ function handleInspect(
     );
   }
 
+  const outputPath = getStringFlag(flags, "output");
   const parsed = readJsonFileStrict(target);
   const cassetteCheck = validateCassetteV1(parsed);
   if (cassetteCheck.valid) {
@@ -485,13 +486,12 @@ function handleInspect(
       fmtRaw === "json"
         ? JSON.stringify(cassetteCheck.data, null, 2)
         : formatCassettePretty(cassetteCheck.data);
-    writeOutput(output);
+    writeOutput(output, outputPath);
     return 0;
   }
 
   const reportCheck = validateReportV1(parsed);
   if (reportCheck.valid) {
-    const outputPath = getStringFlag(flags, "output");
     const output = formatReport(reportCheck.data, fmtRaw, {
       color: outputPath ? false : undefined,
     });
